@@ -85,6 +85,19 @@ export default function ClosedPositions({ transactions = [], dividends = [], sto
             remainingToSell -= matched
             if (lot.shares < 0.00001) buyQueue.shift()
           }
+
+          // Sold shares with no matching buy transaction (stock was added
+          // directly, not via a Buy): use the cost basis saved on the sell.
+          if (remainingToSell > 0.00001 && t.cost_basis != null) {
+            closedLots.push({
+              buyPrice:  t.cost_basis,
+              sellPrice: t.price,
+              shares:    remainingToSell,
+              buyDate:   t.date,
+              sellDate:  t.date,
+              gainPerShare: t.price - t.cost_basis,
+            })
+          }
         }
       })
 

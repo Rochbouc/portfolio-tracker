@@ -1581,7 +1581,25 @@ function DashboardInner() {
 
   const handleAddStock = async (data) => {
     if (editingStock) { await Stock.update(editingStock.id, data); toast({ title: "Stock updated" }); }
-    else { await Stock.create(data); toast({ title: "Stock added" }); }
+    else {
+      const created = await Stock.create(data);
+      // Record the opening purchase as a Buy transaction so it shows in
+      // Transactions and can be matched when the stock is sold (Closed tab).
+      // No cash adjustment here: Add Stock never deducted cash.
+      if (created && data.shares > 0 && data.avg_cost > 0) {
+        await Transaction.create({
+          stock_id:     created.id,
+          symbol:       data.symbol,
+          stock_name:   data.name,
+          account_type: data.account_type || "",
+          type:         "buy",
+          shares:       parseFloat(data.shares),
+          price:        parseFloat(data.avg_cost),
+          date:         data.purchase_date || new Date().toISOString().slice(0, 10),
+        });
+      }
+      toast({ title: "Stock added" });
+    }
     setEditingStock(null); await loadAll();
   };
   const handleDeleteStock = async (id) => {
@@ -1602,6 +1620,11 @@ function DashboardInner() {
         `You're selling ${data.shares} shares of ${stock.symbol} (${stock.account_type || "no account set"}), but that position only holds ${stock.shares} shares.\n\nIf you meant a different account holding the same stock, cancel and re-check which one is selected.\n\nContinue anyway?`
       );
       if (!proceed) return;
+    }
+    // Remember the average cost at the moment of sale so Closed Positions can
+    // compute P&L even when no matching buy transaction exists in history.
+    if (stock && data.type === "sell" && data.cost_basis == null) {
+      data = { ...data, cost_basis: stock.avg_cost || 0 };
     }
     await Transaction.create(data);
     if (stock) {
