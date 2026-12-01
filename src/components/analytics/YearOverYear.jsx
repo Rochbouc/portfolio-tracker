@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react"
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { getYearContributions } from "@/lib/contributions"
 import { cloudSetValue } from "@/api/localData"
@@ -82,7 +83,7 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
     .filter(d => d.date?.slice(0,4) === String(currentYear))
     .reduce((s,d) => {
       const cur = d.currency || "CAD"
-      return s + (cur==="USD" ? (d.amount||0) * USD_CAD : (d.amount||0))
+      return s + convertDiv(d, d.amount||0, cur, "CAD", USD_CAD)
     }, 0)
 
   // Build full data: historical + live current year

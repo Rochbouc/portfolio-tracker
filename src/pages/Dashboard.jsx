@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { getYearContributions } from "@/lib/contributions"
 import { Stock, Transaction, Dividend, CashPosition, CashContribution, adjustCash, setCash, deleteCash, cloudSetValue } from "@/api/localData";
@@ -84,8 +85,7 @@ function MonthlyDividendChart({ dividends, stocks, totalDividendsReceived }) {
     const stock = stocks?.find(s => s.id === d.stock_id)
     const stockCur = d.currency || stock?.currency || "CAD"
     let amt = d.amount || 0
-    if (divCurrency === "USD" && stockCur === "CAD") amt = amt * CAD_USD
-    else if (divCurrency === "CAD" && stockCur === "USD") amt = amt * USD_CAD
+    amt = convertDiv(d, amt, stockCur, divCurrency, USD_CAD)
     monthly[monthIdx].amount += amt
   })
   // Use totalDividendsReceived from main page if available (matches the main card)
@@ -1400,11 +1400,11 @@ function DashboardInner() {
   // All-time dividend totals — all entries including cash
   const totalDividendsCAD = dividends.reduce((s, d) => {
     const cur = d.currency || stocks.find(st => st.id === d.stock_id)?.currency || "CAD";
-    return s + (cur === "CAD" ? (d.amount||0) : (d.amount||0) * USD_CAD);
+    return s + convertDiv(d, d.amount||0, cur, "CAD", USD_CAD);
   }, 0);
   const totalDividendsUSD = dividends.reduce((s, d) => {
     const cur = d.currency || stocks.find(st => st.id === d.stock_id)?.currency || "CAD";
-    return s + (cur === "USD" ? (d.amount||0) : (d.amount||0) / USD_CAD);
+    return s + convertDiv(d, d.amount||0, cur, "USD", USD_CAD);
   }, 0);
   // Historical dividends from past years (manual entries in Dividend History tab + archives)
   const historicalDivTotal = useMemo(() => {
@@ -1436,11 +1436,11 @@ function DashboardInner() {
   // Current year — ALL dividends including cash (for main card total)
   const thisYearDivsCAD = dividends.filter(d => d.date?.slice(0,4) === String(thisYear)).reduce((s, d) => {
     const cur = d.currency || stocks.find(st => st.id === d.stock_id)?.currency || "CAD";
-    return s + (cur === "CAD" ? (d.amount||0) : (d.amount||0) * USD_CAD);
+    return s + convertDiv(d, d.amount||0, cur, "CAD", USD_CAD);
   }, 0);
   const thisYearDivsUSD = dividends.filter(d => d.date?.slice(0,4) === String(thisYear)).reduce((s, d) => {
     const cur = d.currency || stocks.find(st => st.id === d.stock_id)?.currency || "CAD";
-    return s + (cur === "USD" ? (d.amount||0) : (d.amount||0) / USD_CAD);
+    return s + convertDiv(d, d.amount||0, cur, "USD", USD_CAD);
   }, 0);
   const totalDividendsReceived = globalCurrency === "CAD" ? thisYearDivsCAD : thisYearDivsUSD;
 
@@ -1667,7 +1667,9 @@ function DashboardInner() {
     const cur   = data.currency || stock?.currency || "CAD";
     const acct  = data.account_type || stock?.account_type || "Unassigned";
     const amt   = parseFloat(data.amount) || 0;
-    await Dividend.create({ ...data, currency: cur, account_type: acct });
+    // Lock today's USD/CAD rate on this dividend permanently.
+    const fx = parseFloat(data.fx_rate) > 0 ? parseFloat(data.fx_rate) : getRate();
+    await Dividend.create({ ...data, currency: cur, account_type: acct, fx_rate: fx });
     if (amt > 0) {
       // Add dividend amount to the account's cash balance in native currency
       await adjustCash(acct, cur, amt);

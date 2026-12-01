@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react"
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -126,9 +127,7 @@ export default function DividendList({ dividends = [], stocks = [], onDelete, on
     const cur = getStockCurrency(d)
     const amt = d.amount || 0
     if (cur === globalCurrency) return amt
-    if (globalCurrency === "CAD" && cur === "USD") return amt * USD_CAD
-    if (globalCurrency === "USD" && cur === "CAD") return amt / USD_CAD
-    return amt
+    return convertDiv(d, amt, cur, globalCurrency, USD_CAD)
   }
 
   const fmtGlobal = n => new Intl.NumberFormat("en-CA", { style:"currency", currency: globalCurrency }).format(n || 0)

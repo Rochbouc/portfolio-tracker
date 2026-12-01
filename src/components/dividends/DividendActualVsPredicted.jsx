@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react"
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Loader2, RefreshCw, TrendingUp } from "lucide-react"
@@ -176,9 +177,7 @@ export default function DividendActualVsPredicted({ stocks = [], dividends = [],
       const stock = stocks.find(s => s.id === d.stock_id)
       const cur = d.currency || stock?.currency || "CAD"
       const amt = parseFloat(d.amount) || 0
-      const converted = (globalCurrency === "CAD" && cur === "USD") ? amt * USD_CAD
-        : (globalCurrency === "USD" && cur === "CAD") ? amt / USD_CAD
-        : amt
+      const converted = convertDiv(d, amt, cur, globalCurrency, USD_CAD)
       if (key) map[key] = (map[key] || 0) + converted
     })
     return map

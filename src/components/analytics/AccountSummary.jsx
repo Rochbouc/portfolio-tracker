@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react"
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { cloudSetValue } from "@/api/localData"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -120,7 +121,7 @@ export default function AccountSummary({ stocks=[], transactions=[], dividends=[
     .reduce((s,d) => {
       const stock = stocks.find(st => st.id === d.stock_id)
       const cur = d.currency || stock?.currency || "CAD"
-      return s + (cur==="USD" ? (d.amount||0)*USD_CAD : (d.amount||0))
+      return s + convertDiv(d, d.amount||0, cur, "CAD", USD_CAD)
     }, 0)
 
   const liveRow = liveMV > 0 ? {

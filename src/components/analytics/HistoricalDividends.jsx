@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react"
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { cloudSetValue } from "@/api/localData"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -155,12 +156,7 @@ export default function HistoricalDividends({ dividends = [], stocks = [], globa
     // Each dividend is converted from ITS OWN currency (same rule as the
     // dashboard: d.currency, then stock currency, then CAD) into the currency
     // used to convert that row later, so both totals always agree.
-    const toRowCur = (amount, fromCur, rowCur) => {
-      if (fromCur === rowCur) return amount
-      if (fromCur === "USD" && rowCur === "CAD") return amount * USD_CAD_RATE
-      if (fromCur === "CAD" && rowCur === "USD") return amount / USD_CAD_RATE
-      return amount
-    }
+    const toRowCur = (d, amount, fromCur, rowCur) => convertDiv(d, amount, fromCur, rowCur, USD_CAD_RATE)
     dividends
       .filter(d => d.date?.slice(0,4) === String(currentYear))
       .forEach(d => {
@@ -182,7 +178,7 @@ export default function HistoricalDividends({ dividends = [], stocks = [], globa
           })
           rowCur = firstCash?.currency || "CAD"
         }
-        map[key] = (map[key] || 0) + toRowCur(d.amount || 0, ownCur, rowCur)
+        map[key] = (map[key] || 0) + toRowCur(d, d.amount || 0, ownCur, rowCur)
       })
     return map
   }, [dividends, stocks, currentYear, USD_CAD_RATE])

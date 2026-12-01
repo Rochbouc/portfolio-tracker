@@ -1,4 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts"
 import { StockLogoButton } from "@/components/ui/StockPopup"
@@ -20,9 +21,7 @@ export default function DividendCharts({ dividends = [], stocks = [], globalCurr
     const dt = new Date(d.date + "T12:00:00")  // noon to avoid timezone issues
     const m = dt.getMonth()
     const cur = d.currency || stocks.find(s => s.id === d.stock_id)?.currency || "CAD"
-    const amt = cur === "USD" && globalCurrency === "CAD" ? (d.amount||0) * USD_CAD
-              : cur === "CAD" && globalCurrency === "USD" ? (d.amount||0) / USD_CAD
-              : (d.amount||0)
+    const amt = convertDiv(d, d.amount||0, cur, globalCurrency, USD_CAD)
     monthly[m].amount += amt
   })
 
@@ -37,9 +36,7 @@ export default function DividendCharts({ dividends = [], stocks = [], globalCurr
     const sym = stocks.find(s => s.id === d.stock_id)?.symbol || ""
     if (!sym) return
     const cur = d.currency || stocks.find(s => s.id === d.stock_id)?.currency || "CAD"
-    const amt = cur === "USD" && globalCurrency === "CAD" ? (d.amount||0) * USD_CAD
-              : cur === "CAD" && globalCurrency === "USD" ? (d.amount||0) / USD_CAD
-              : (d.amount||0)
+    const amt = convertDiv(d, d.amount||0, cur, globalCurrency, USD_CAD)
     byStock[sym] = (byStock[sym] || 0) + amt
   })
   const stockData = Object.entries(byStock).map(([symbol, amount]) => ({ symbol, amount })).sort((a,b) => b.amount - a.amount)
