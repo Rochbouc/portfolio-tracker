@@ -152,23 +152,40 @@ export default function HistoricalDividends({ dividends = [], stocks = [], globa
   // Current year live dividends per stock key
   const liveByKey = useMemo(() => {
     const map = {}
+    // Each dividend is converted from ITS OWN currency (same rule as the
+    // dashboard: d.currency, then stock currency, then CAD) into the currency
+    // used to convert that row later, so both totals always agree.
+    const toRowCur = (amount, fromCur, rowCur) => {
+      if (fromCur === rowCur) return amount
+      if (fromCur === "USD" && rowCur === "CAD") return amount * USD_CAD_RATE
+      if (fromCur === "CAD" && rowCur === "USD") return amount / USD_CAD_RATE
+      return amount
+    }
     dividends
       .filter(d => d.date?.slice(0,4) === String(currentYear))
       .forEach(d => {
         const stock = stocks.find(s => s.id === d.stock_id)
+        const ownCur = d.currency || stock?.currency || "CAD"
+        let key, rowCur
         if (stock) {
-          const key = `${stock.symbol}|${stock.account_type || "RRSP"}`
-          map[key] = (map[key] || 0) + (d.amount || 0)
+          key = `${stock.symbol}|${stock.account_type || "RRSP"}`
+          const first = stocks.find(s => s.symbol === stock.symbol && s.account_type === stock.account_type)
+          rowCur = first?.currency || "CAD"
         } else {
           // Cash/Other entry — no stock_id, group under symbol from notes or "Cash"
           const sym  = (d.symbol || d.notes?.split(" — ")[0] || "Cash").toUpperCase()
           const acct = d.account_type || "RRSP"
-          const key  = `${sym}|${acct}`
-          map[key] = (map[key] || 0) + (d.amount || 0)
+          key = `${sym}|${acct}`
+          const firstCash = dividends.find(x => {
+            const xs = (x.symbol || x.notes?.split(" — ")[0] || "Cash").toUpperCase()
+            return xs === sym && (x.account_type || "RRSP") === acct
+          })
+          rowCur = firstCash?.currency || "CAD"
         }
+        map[key] = (map[key] || 0) + toRowCur(d.amount || 0, ownCur, rowCur)
       })
     return map
-  }, [dividends, stocks, currentYear])
+  }, [dividends, stocks, currentYear, USD_CAD_RATE])
 
   // Inline conversion helpers (stable, used inside useMemo)
   const yearTotals = useMemo(() => {
@@ -233,7 +250,11 @@ export default function HistoricalDividends({ dividends = [], stocks = [], globa
   const toLiveDisplay = (amount, key) => {
     const [sym, acct] = key.split("|")
     const stock = stocks.find(s => s.symbol === sym && s.account_type === acct)
-    const cur = stock?.currency || "USD"
+    const cashDiv = !stock ? dividends.find(d => {
+      const ds = (d.symbol || d.notes?.split(" — ")[0] || "Cash").toUpperCase()
+      return ds === sym && (d.account_type || "RRSP") === acct
+    }) : null
+    const cur = stock?.currency || cashDiv?.currency || "CAD"
     if (cur === "USD" && displayCur === "CAD") return amount * USD_CAD_RATE
     if (cur === "CAD" && displayCur === "USD") return amount / USD_CAD_RATE
     return amount

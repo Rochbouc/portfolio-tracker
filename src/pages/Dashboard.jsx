@@ -68,8 +68,8 @@ function groupByAccount(stocks) {
 function MonthlyDividendChart({ dividends, stocks, totalDividendsReceived }) {
   const year = new Date().getFullYear()
   const [divCurrency, setDivCurrency] = useState("CAD")
-  const CAD_USD = 0.73
   const USD_CAD = getRate()
+  const CAD_USD = 1 / USD_CAD
 
   const monthly = Array.from({ length: 12 }, (_, i) => ({
     month: new Date(2024, i).toLocaleString("default", { month: "short" }),
