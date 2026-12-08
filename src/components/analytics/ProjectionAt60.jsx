@@ -281,23 +281,15 @@ function InlineNumber({ value, onSave, prefix="$", suffix="", label="", dark=fal
 }
 
 // ── Main component ────────────────────────────────────────────────
-// This year's total contribution (CAD) as entered in the projection table:
-// sums every included account's Contribution cell for its current age
-// (year − birth year). Returns null if no projection data exists.
+// This year's contribution (CAD) for "Roch Personal Investments" as entered
+// in the projection table: the Contribution cell for Roch's current age
+// (year − 1973). Returns null if that account has no projection data.
 export function getProjectionYearContribution() {
   try {
-    const accounts = loadAccounts()
-    const ids = Object.keys(accounts)
-    if (ids.length === 0) return null
-    const saved = loadSettings()
-    const included = Array.isArray(saved.includedIds) && saved.includedIds.length
-      ? saved.includedIds.filter(id => ids.includes(id)) : ids
-    const BIRTH_YEARS = { roch: 1973, rrrsp: 1973, drrsp: 1971, dcorpo: 1971 }
-    const yr = new Date().getFullYear()
-    return included.reduce((sum, id) => {
-      const byr = BIRTH_YEARS[id] || 1973
-      return sum + (parseFloat(accounts[id]?.contributions?.[yr - byr]) || 0)
-    }, 0)
+    const roch = loadAccounts()?.roch
+    if (!roch) return null
+    const age = new Date().getFullYear() - 1973
+    return parseFloat(roch.contributions?.[age]) || 0
   } catch { return null }
 }
 
