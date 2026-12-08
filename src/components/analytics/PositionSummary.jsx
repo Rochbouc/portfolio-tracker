@@ -172,7 +172,7 @@ export default function PositionSummary({ stocks=[], prices={}, dividends=[], gl
             <div>
               <div className="text-slate-400 text-xs">Total Return</div>
               <div className={cn("text-xl font-bold", bannerGain>=0?"text-green-400":"text-red-400")}>
-                {fmt(bannerGain,displayCur)} ({fmtPct(bannerGainPct)})
+                {fmt(bannerGain,displayCur)}
               </div>
             </div>
             <div>

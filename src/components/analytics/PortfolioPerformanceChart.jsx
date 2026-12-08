@@ -42,7 +42,7 @@ function CustomTooltip({ active, payload, label, currency }) {
 
 export default function PortfolioPerformanceChart({
   stocks = [], prices = {}, transactions = [], cashContributions = [], globalCurrency = "CAD",
-  totalGain: passedGain, totalValue: passedValue, totalCost: passedCost, cashValue = 0
+  totalGain: passedGain, totalValue: passedValue, totalCost: passedCost, cashValue = 0, ytdContribOverride = null
 }) {
   const [range, setRange] = useState("ytd")
   const USD_CAD = getRate()
@@ -242,7 +242,10 @@ export default function PortfolioPerformanceChart({
 
   // YTD gain excluding contributions
   // Gain is on holdings only — cash is shown in Current Value but is not a gain
-  const gainExContrib = (currentTotal - cashValue) - startValue - ytdContributions
+  // YTD contribution = the number entered in Projection at 60 (CAD → display currency)
+  const ytdContribShown = (range === "ytd" && ytdContribOverride != null)
+    ? toDisplay(ytdContribOverride, "CAD") : ytdContributions
+  const gainExContrib = (currentTotal - cashValue) - startValue - ytdContribShown
   const gainExContribPct = startValue > 0 ? (gainExContrib / startValue) * 100 : 0
 
   const RANGES = [
@@ -282,12 +285,12 @@ export default function PortfolioPerformanceChart({
           <div>
             <div className="text-xs text-gray-400">Total Return (incl. contributions)</div>
             <div className={cn("text-sm font-bold", totalGain>=0?"text-green-600":"text-red-500")}>
-              {totalGain>=0?"+":""}{fmtCur(totalGain, globalCurrency)} ({totalGainPct>=0?"+":""}{totalGainPct.toFixed(2)}%)
+              {totalGain>=0?"+":""}{fmtCur(totalGain, globalCurrency)}
             </div>
           </div>
           <div>
             <div className="text-xs text-gray-400">
-              {range==="ytd"?"YTD":"Period"} gain excl. contributions {ytdContributions > 0 ? `(−${fmtLarge(ytdContributions)} contrib)` : ""}
+              {range==="ytd"?"YTD":"Period"} gain excl. contributions {ytdContribShown > 0 ? `(−${fmtLarge(ytdContribShown)} contrib)` : ""}
             </div>
             <div className={cn("text-sm font-bold", gainExContrib>=0?"text-green-600":"text-red-500")}>
               {gainExContrib>=0?"+":""}{fmtCur(gainExContrib, globalCurrency)} ({gainExContribPct>=0?"+":""}{gainExContribPct.toFixed(2)}%)

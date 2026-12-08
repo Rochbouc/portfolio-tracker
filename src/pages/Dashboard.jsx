@@ -36,7 +36,7 @@ import TFSATracker from "@/components/settings/TFSATracker";
 import LoanTracker from "@/components/settings/LoanTracker";
 import YearOverYear from "@/components/analytics/YearOverYear";
 import HistoricalDividends from "@/components/analytics/HistoricalDividends";
-import ProjectionAt60 from "@/components/analytics/ProjectionAt60";
+import ProjectionAt60, { getProjectionYearContribution } from "@/components/analytics/ProjectionAt60";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend as RLegend } from "recharts";
 import { RefreshCw, Plus, Receipt, Coins, TrendingUp, ChevronDown, ChevronUp, Bell, Briefcase, Wallet, Loader2, Send, Search, DollarSign, Pencil, LogOut, Check, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -990,6 +990,7 @@ function DashboardInner() {
 
   function handleReorderTabs(newOrder) { setTabOrder(newOrder); localStorage.setItem("tab_order", JSON.stringify(newOrder)); }
   const [cashPositions, setCashPositions] = useState([]);
+  const [, bumpProj] = useState(0);  // re-render when Projection contributions change
   const [cashContributions, setCashContributions] = useState([]);
   const [globalCurrency, setGlobalCurrency] = useState("CAD");
   const [showCashModal, setShowCashModal] = useState(false);
@@ -1399,7 +1400,11 @@ function DashboardInner() {
   // Reconciled base as of a checkpoint date + new buys since, resets to $0
   // every Jan 1. See src/lib/contributions.js (shared with
   // PortfolioPerformanceChart.jsx and YearOverYear.jsx).
-  const currentYearContribs = getYearContributions(cashContributions, toGlobalCurrency, currentYear);
+  // This year's contribution = the number entered in Projection at 60 (CAD)
+  const projYearContribCAD = getProjectionYearContribution();
+  const currentYearContribs = projYearContribCAD != null
+    ? toGlobalCurrency(projYearContribCAD, "CAD")
+    : getYearContributions(cashContributions, toGlobalCurrency, currentYear);
   const totalGain    = holdingsValue - totalCost;  // cash is not a gain
   const totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : 0;
   const thisYear = new Date().getFullYear();
@@ -1755,7 +1760,7 @@ function DashboardInner() {
 
       <div className="max-w-screen-xl mx-auto px-4 py-4">
         <Widget id="perf_chart" tabId="main" title="Portfolio Performance" defaultSize="full">
-          <PortfolioPerformanceChart stocks={stocks} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} />
+          <PortfolioPerformanceChart stocks={stocks} ytdContribOverride={projYearContribCAD} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} />
         </Widget>
 
         {/* Stats cards — each individually resizable/removable */}
@@ -2194,7 +2199,7 @@ function DashboardInner() {
                     const colors   = ["#3b82f6","#10b981","#f59e0b","#ef4444","#8b5cf6","#06b6d4","#84cc16","#f97316","#ec4899","#6b7280"];
                     return (
                     <div className="space-y-4">
-                      <WidgetErrorBoundary title="Portfolio Performance"><PortfolioPerformanceChart stocks={stocks} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} /></WidgetErrorBoundary>
+                      <WidgetErrorBoundary title="Portfolio Performance"><PortfolioPerformanceChart stocks={stocks} ytdContribOverride={projYearContribCAD} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} /></WidgetErrorBoundary>
                       <div className="flex flex-wrap gap-4">
                         <div className="flex-1 min-w-[300px]">
                           <WidgetErrorBoundary title="Sector Allocation">
@@ -2232,14 +2237,14 @@ function DashboardInner() {
                       <div className="flex flex-wrap gap-4">
                         <div className="flex-1 min-w-[300px]"><WidgetErrorBoundary title="Dividend Charts"><DividendCharts dividends={dividends} stocks={stocks} globalCurrency={globalCurrency} /></WidgetErrorBoundary></div>
                       </div>
-                      <WidgetErrorBoundary title="Year over Year"><YearOverYear stocks={stocks} cashValue={totalCash} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} /></WidgetErrorBoundary>
+                      <WidgetErrorBoundary title="Year over Year"><YearOverYear stocks={stocks} ytdContribOverride={projYearContribCAD} cashValue={totalCash} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} /></WidgetErrorBoundary>
                     </div>
                   )})()
                 }
 
                 {/* PROJECTION AT 60 */}
                 {activeTab === "projection" && (
-                  <ProjectionAt60 stocks={stocks} prices={prices} totalValue={totalValue} />
+                  <ProjectionAt60 stocks={stocks} prices={prices} totalValue={totalValue} onContribChange={() => bumpProj(x => x + 1)} />
                 )}
 
                 {/* DIVIDEND CALENDAR */}
@@ -2255,7 +2260,7 @@ function DashboardInner() {
 
                 {/* YEAR OVER YEAR */}
                 {activeTab === "yoy" && (
-                  <YearOverYear stocks={stocks} cashValue={totalCash} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} />
+                  <YearOverYear stocks={stocks} ytdContribOverride={projYearContribCAD} cashValue={totalCash} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} />
                 )}
 
                 {/* DIVIDEND HISTORY */}

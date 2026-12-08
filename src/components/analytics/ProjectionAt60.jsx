@@ -281,7 +281,27 @@ function InlineNumber({ value, onSave, prefix="$", suffix="", label="", dark=fal
 }
 
 // ── Main component ────────────────────────────────────────────────
-export default function ProjectionAt60({ stocks = [], prices = {}, totalValue = 0 }) {
+// This year's total contribution (CAD) as entered in the projection table:
+// sums every included account's Contribution cell for its current age
+// (year − birth year). Returns null if no projection data exists.
+export function getProjectionYearContribution() {
+  try {
+    const accounts = loadAccounts()
+    const ids = Object.keys(accounts)
+    if (ids.length === 0) return null
+    const saved = loadSettings()
+    const included = Array.isArray(saved.includedIds) && saved.includedIds.length
+      ? saved.includedIds.filter(id => ids.includes(id)) : ids
+    const BIRTH_YEARS = { roch: 1973, rrrsp: 1973, drrsp: 1971, dcorpo: 1971 }
+    const yr = new Date().getFullYear()
+    return included.reduce((sum, id) => {
+      const byr = BIRTH_YEARS[id] || 1973
+      return sum + (parseFloat(accounts[id]?.contributions?.[yr - byr]) || 0)
+    }, 0)
+  } catch { return null }
+}
+
+export default function ProjectionAt60({ stocks = [], prices = {}, totalValue = 0, onContribChange }) {
   const [accounts,      setAccounts]      = useState(() => loadAccounts())
   const [settings,      setSettings]      = useState(() => {
     const saved = loadSettings()
@@ -296,6 +316,8 @@ export default function ProjectionAt60({ stocks = [], prices = {}, totalValue = 
       includedIds: mergedIds,  // always includes all accounts
     }
   })
+  // Tell the main page when contributions/accounts change so it can refresh
+  useEffect(() => { onContribChange?.() }, [accounts, settings])
   const [activeSection, setActiveSection] = useState("roch")
   const [showAddAcct,   setShowAddAcct]   = useState(false)
   const [newAcctName,   setNewAcctName]   = useState("")

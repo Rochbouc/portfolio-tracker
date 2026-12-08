@@ -51,7 +51,7 @@ function fmtPct(n) { if (n == null) return "—"; return (n>=0?"+":"")+n.toFixed
 
 const COLORS = {SP500:"#3b82f6",NASDAQ:"#8b5cf6",TSX:"#10b981",DowJones:"#f59e0b",Russell2000:"#ec4899",portfolio:"#1d4ed8",withDiv:"#16a34a"}
 
-export default function YearOverYearPerformance({ stocks=[], transactions=[], cashContributions=[], dividends=[], prices={}, totalValue=null, cashValue=0, totalDividendsReceived=null, estAnnualDividends=null }) {
+export default function YearOverYearPerformance({ stocks=[], transactions=[], cashContributions=[], dividends=[], prices={}, totalValue=null, cashValue=0, ytdContribOverride=null, totalDividendsReceived=null, estAnnualDividends=null }) {
   const [history, setHistory] = useState(() => load() || PORTFOLIO_HISTORY_DEFAULTS.map(r => ({...r})))
   const [editingRow, setEditingRow] = useState(null)
   const [editDraft,  setEditDraft]  = useState({})
@@ -76,7 +76,9 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
   // src/lib/contributions.js (shared with Dashboard.jsx and
   // PortfolioPerformanceChart.jsx).
   const toCAD = (amount, currency) => currency === "USD" ? amount * USD_CAD : amount
-  const currentYearContrib = getYearContributions(cashContributions, toCAD, currentYear)
+  const currentYearContrib = ytdContribOverride != null
+    ? ytdContribOverride  // entered in Projection at 60 (CAD)
+    : getYearContributions(cashContributions, toCAD, currentYear)
 
   // Current year dividends in CAD (same as main page)
   const currentYearDivs = dividends
