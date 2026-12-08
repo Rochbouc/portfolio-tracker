@@ -16,7 +16,7 @@ function fmtPct(n) {
 }
 function toCAD(amt, cur) { return cur==="USD" ? amt * getRate() : amt }
 
-export default function PositionSummary({ stocks=[], prices={}, dividends=[], globalCurrency="CAD", totalDividendsReceived=null, totalValue=null, totalCost=null, totalGain=null, totalGainPct=null }) {
+export default function PositionSummary({ stocks=[], prices={}, dividends=[], globalCurrency="CAD", totalDividendsReceived=null, totalValue=null, cashValue=0, totalCost=null, totalGain=null, totalGainPct=null }) {
   const USD_CAD = getRate()
 
   const [collapsed, setCollapsed] = useState({})
@@ -166,7 +166,7 @@ export default function PositionSummary({ stocks=[], prices={}, dividends=[], gl
               <div className="text-xl font-bold">{fmt(bannerCost, displayCur)}</div>
             </div>
             <div>
-              <div className="text-slate-400 text-xs">Market Value</div>
+              <div className="text-slate-400 text-xs">Market Value{cashValue > 0 ? " (incl. cash)" : ""}</div>
               <div className="text-xl font-bold">{fmt(bannerMkt, displayCur)}</div>
             </div>
             <div>

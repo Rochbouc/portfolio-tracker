@@ -1381,10 +1381,16 @@ function DashboardInner() {
     return amount;
   }
 
-  const totalValue = stocks.reduce((s, st) => {
+  // Value of the stock holdings only (used for gain/loss, which excludes cash)
+  const holdingsValue = stocks.reduce((s, st) => {
     const p = prices[st.symbol]?.price ?? st.avg_cost;
     return s + toGlobalCurrency(p * st.shares, st.currency || "USD");
   }, 0);
+  // Cash across all accounts, converted to the display currency
+  const totalCash = cashPositions.reduce((s, cp) =>
+    s + toGlobalCurrency(cp.balance || 0, cp.currency || "CAD"), 0);
+  // Current value = holdings + cash
+  const totalValue = holdingsValue + totalCash;
   const totalCost = stocks.reduce((s, st) =>
     s + toGlobalCurrency(st.avg_cost * st.shares, st.currency || "USD"), 0);
 
@@ -1394,7 +1400,7 @@ function DashboardInner() {
   // every Jan 1. See src/lib/contributions.js (shared with
   // PortfolioPerformanceChart.jsx and YearOverYear.jsx).
   const currentYearContribs = getYearContributions(cashContributions, toGlobalCurrency, currentYear);
-  const totalGain    = totalValue - totalCost;
+  const totalGain    = holdingsValue - totalCost;  // cash is not a gain
   const totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : 0;
   const thisYear = new Date().getFullYear();
   // All-time dividend totals — all entries including cash
@@ -1749,14 +1755,14 @@ function DashboardInner() {
 
       <div className="max-w-screen-xl mx-auto px-4 py-4">
         <Widget id="perf_chart" tabId="main" title="Portfolio Performance" defaultSize="full">
-          <PortfolioPerformanceChart stocks={stocks} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} />
+          <PortfolioPerformanceChart stocks={stocks} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} />
         </Widget>
 
         {/* Stats cards — each individually resizable/removable */}
         <div className="mb-4">
           <div className="flex flex-wrap gap-3">
             {[
-              { id:"card_value",   label: "Portfolio Value",   value: fmt(totalValue, globalCurrency), sub: <span className={cn("text-xs font-semibold", totalGainPct >= 0 ? "text-green-600" : "text-red-500")}>{totalGainPct >= 0 ? "+" : ""}{totalGainPct.toFixed(2)}%</span>, icon: <Wallet className="h-5 w-5" /> },
+              { id:"card_value",   label: totalCash > 0 ? "Portfolio Value (incl. cash)" : "Portfolio Value",   value: fmt(totalValue, globalCurrency), sub: <span className={cn("text-xs font-semibold", totalGainPct >= 0 ? "text-green-600" : "text-red-500")}>{totalGainPct >= 0 ? "+" : ""}{totalGainPct.toFixed(2)}%</span>, icon: <Wallet className="h-5 w-5" /> },
               { id:"card_gain",    label: "Total Gain/Loss",   value: <span className={totalGain >= 0 ? "text-green-600" : "text-red-500"}>{totalGain >= 0 ? "+" : ""}{fmt(totalGain, globalCurrency)}</span>, sub: null, icon: <TrendingUp className="h-5 w-5" /> },
               { id:"card_div",     label: `Dividends Received ${new Date().getFullYear()}`, value: fmt(totalDividendsReceived, globalCurrency), sub: `All time: ${fmt((globalCurrency==="CAD"?totalDividendsCAD:totalDividendsUSD) + historicalDivTotal, globalCurrency)}`, icon: <Coins className="h-5 w-5" /> },
               { id:"card_est",     label: "Est. Annual Dividends", value: fmt(estAnnualDividends, globalCurrency), sub: avgYield > 0 ? `${avgYield.toFixed(2)}% avg yield` : null, icon: <TrendingUp className="h-5 w-5" /> },
@@ -2128,6 +2134,7 @@ function DashboardInner() {
                 {activeTab === "positions" && (
                   <div className="p-4">
                     <PositionSummary
+                      cashValue={totalCash}
                       stocks={stocks}
                       prices={prices}
                       dividends={dividends}
@@ -2187,7 +2194,7 @@ function DashboardInner() {
                     const colors   = ["#3b82f6","#10b981","#f59e0b","#ef4444","#8b5cf6","#06b6d4","#84cc16","#f97316","#ec4899","#6b7280"];
                     return (
                     <div className="space-y-4">
-                      <WidgetErrorBoundary title="Portfolio Performance"><PortfolioPerformanceChart stocks={stocks} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} /></WidgetErrorBoundary>
+                      <WidgetErrorBoundary title="Portfolio Performance"><PortfolioPerformanceChart stocks={stocks} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} /></WidgetErrorBoundary>
                       <div className="flex flex-wrap gap-4">
                         <div className="flex-1 min-w-[300px]">
                           <WidgetErrorBoundary title="Sector Allocation">
@@ -2225,7 +2232,7 @@ function DashboardInner() {
                       <div className="flex flex-wrap gap-4">
                         <div className="flex-1 min-w-[300px]"><WidgetErrorBoundary title="Dividend Charts"><DividendCharts dividends={dividends} stocks={stocks} globalCurrency={globalCurrency} /></WidgetErrorBoundary></div>
                       </div>
-                      <WidgetErrorBoundary title="Year over Year"><YearOverYear stocks={stocks} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} /></WidgetErrorBoundary>
+                      <WidgetErrorBoundary title="Year over Year"><YearOverYear stocks={stocks} cashValue={totalCash} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} /></WidgetErrorBoundary>
                     </div>
                   )})()
                 }
@@ -2248,7 +2255,7 @@ function DashboardInner() {
 
                 {/* YEAR OVER YEAR */}
                 {activeTab === "yoy" && (
-                  <YearOverYear stocks={stocks} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} />
+                  <YearOverYear stocks={stocks} cashValue={totalCash} transactions={transactions} cashContributions={cashContributions} dividends={dividends} prices={prices} totalValue={totalValue} totalDividendsReceived={totalDividendsReceived} estAnnualDividends={estAnnualDividends} />
                 )}
 
                 {/* DIVIDEND HISTORY */}

@@ -51,7 +51,7 @@ function fmtPct(n) { if (n == null) return "—"; return (n>=0?"+":"")+n.toFixed
 
 const COLORS = {SP500:"#3b82f6",NASDAQ:"#8b5cf6",TSX:"#10b981",DowJones:"#f59e0b",Russell2000:"#ec4899",portfolio:"#1d4ed8",withDiv:"#16a34a"}
 
-export default function YearOverYearPerformance({ stocks=[], transactions=[], cashContributions=[], dividends=[], prices={}, totalValue=null, totalDividendsReceived=null, estAnnualDividends=null }) {
+export default function YearOverYearPerformance({ stocks=[], transactions=[], cashContributions=[], dividends=[], prices={}, totalValue=null, cashValue=0, totalDividendsReceived=null, estAnnualDividends=null }) {
   const [history, setHistory] = useState(() => load() || PORTFOLIO_HISTORY_DEFAULTS.map(r => ({...r})))
   const [editingRow, setEditingRow] = useState(null)
   const [editDraft,  setEditDraft]  = useState({})
@@ -91,7 +91,8 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
   const fullData = useMemo(() => {
     const rows = history.filter(r => r.year !== currentYear)
     const prevYear = rows.find(r => r.year === currentYear - 1)
-    const liveMV    = totalValue || liveMarketValue
+    // Return % is based on holdings only (cash excluded), like the history rows
+    const liveMV    = (totalValue ? totalValue - cashValue : 0) || liveMarketValue
     const liveActD  = totalDividendsReceived || currentYearDivs
     const USD_CAD_R = getRate()
     const projDivEst = estAnnualDividends || stocks.reduce((s,st) => {
@@ -131,7 +132,7 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
       })
       return { ...row, pctChange, pctWithDiv, idxChanges }
     })
-  }, [history, liveMarketValue, currentYearContrib, currentYearDivs, totalValue, totalDividendsReceived, estAnnualDividends, stocks])
+  }, [history, liveMarketValue, currentYearContrib, currentYearDivs, totalValue, cashValue, totalDividendsReceived, estAnnualDividends, stocks])
   // Chart data
   const chartData = fullData.map(r => ({
     year: String(r.year),
@@ -196,7 +197,7 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
           <div className="text-xs text-gray-400">CAGR, excl. contributions</div>
         </Card>
         <Card className="bg-white p-4">
-          <div className="text-xs text-gray-400 mb-1">Live Market Value</div>
+          <div className="text-xs text-gray-400 mb-1">Live Market Value{cashValue > 0 ? " (incl. cash)" : ""}</div>
           <div className="text-xl font-bold text-blue-700">{fmt(totalValue || liveMarketValue)}</div>
           <div className="text-xs text-gray-400">{currentYear}</div>
         </Card>

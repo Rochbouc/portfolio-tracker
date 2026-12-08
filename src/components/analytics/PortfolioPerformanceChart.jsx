@@ -42,7 +42,7 @@ function CustomTooltip({ active, payload, label, currency }) {
 
 export default function PortfolioPerformanceChart({
   stocks = [], prices = {}, transactions = [], cashContributions = [], globalCurrency = "CAD",
-  totalGain: passedGain, totalValue: passedValue, totalCost: passedCost
+  totalGain: passedGain, totalValue: passedValue, totalCost: passedCost, cashValue = 0
 }) {
   const [range, setRange] = useState("ytd")
   const USD_CAD = getRate()
@@ -241,7 +241,8 @@ export default function PortfolioPerformanceChart({
   }, [stocks, prices, transactions, range, globalCurrency])
 
   // YTD gain excluding contributions
-  const gainExContrib = currentTotal - startValue - ytdContributions
+  // Gain is on holdings only — cash is shown in Current Value but is not a gain
+  const gainExContrib = (currentTotal - cashValue) - startValue - ytdContributions
   const gainExContribPct = startValue > 0 ? (gainExContrib / startValue) * 100 : 0
 
   const RANGES = [
