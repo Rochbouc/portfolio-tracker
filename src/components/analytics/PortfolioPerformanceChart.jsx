@@ -245,7 +245,8 @@ export default function PortfolioPerformanceChart({
   // YTD contribution = the number entered in Projection at 60 (CAD → display currency)
   const ytdContribShown = (range === "ytd" && ytdContribOverride != null)
     ? toDisplay(ytdContribOverride, "CAD") : ytdContributions
-  const gainExContrib = (currentTotal - cashValue) - startValue - ytdContribShown
+  // Current total includes cash
+  const gainExContrib = currentTotal - startValue - ytdContribShown
   const gainExContribPct = startValue > 0 ? (gainExContrib / startValue) * 100 : 0
 
   const RANGES = [

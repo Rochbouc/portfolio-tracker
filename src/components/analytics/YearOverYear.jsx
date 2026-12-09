@@ -93,8 +93,8 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
   const fullData = useMemo(() => {
     const rows = history.filter(r => r.year !== currentYear)
     const prevYear = rows.find(r => r.year === currentYear - 1)
-    // Return % is based on holdings only (cash excluded), like the history rows
-    const liveMV    = (totalValue ? totalValue - cashValue : 0) || liveMarketValue
+    // Live value includes cash
+    const liveMV    = totalValue || liveMarketValue
     const liveActD  = totalDividendsReceived || currentYearDivs
     const USD_CAD_R = getRate()
     const projDivEst = estAnnualDividends || stocks.reduce((s,st) => {
