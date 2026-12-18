@@ -37,6 +37,8 @@ jobs:
           VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
       - name: Fetch declared ETF distributions (Hamilton, Harvest)
         run: node scripts/fetch-declared-dividends.mjs
+        env:
+          MASSIVE_API_KEY: ${{ secrets.MASSIVE_API_KEY }}
         continue-on-error: true
       - run: npm run build
         env:

@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { CalendarDays, ChevronLeft, ChevronRight, RefreshCw, Loader2, X } from "lucide-react"
 import { getDividendDataBatch, getPaySchedule, getPayoutProfile } from "@/api/dividendData"
 import { projectProfile, isRecordedNear, toISO } from "@/api/dividendEngine"
-import { loadDeclaredDividends, declaredFor } from "@/api/declaredDividends"
+import { loadDeclaredDividends, declaredFor, declaredFreq, netFactor } from "@/api/declaredDividends"
 import { StockLogoButton } from "@/components/ui/StockPopup"
 import { cn } from "@/lib/utils"
 
@@ -88,12 +88,15 @@ function buildSchedule(dividends, stocks, divDataBySymbol) {
     // projected dates that fall next to a declared one are dropped.
     const declared = declaredFor(stock, toISO(todayStart))
     const declaredDates = declared.map(e => e.payDate)
+    const nf = declared.length
+      ? netFactor(dividends.filter(d => d.stock_id === stock.id), declaredFor(stock), stock.shares)
+      : 1
     declared.forEach(e => {
-      const f = e.frequency === "semi-monthly" ? 24 : e.frequency === "quarterly" ? 4 : 12
+      const f = declaredFreq(e)
       if (isRecordedNear(recorded, e.payDate, f)) return
       events.push({
         id: `d_${stock.id}_${e.payDate}`, date: e.payDate, symbol: stock.symbol,
-        name: stock.name || stock.symbol, amount: e.amount * stock.shares,
+        name: stock.name || stock.symbol, amount: e.amount * stock.shares * nf,
         type: "declared", stock, currency: stock.currency || "USD",
       })
     })

@@ -113,3 +113,108 @@ export function parseHarvest(text) {
   }
   return out
 }
+
+// ── Global X Canada ───────────────────────────────────────────────────
+// Rows: TICKER  <ETF name>  ex(MM/DD/YYYY)  pay(MM/DD/YYYY)  CAD|USD  $amount  TSX|CBOE
+// Units sold in another currency (".U", ".F", ".V") repeat only
+// "TICKER CAD $amount TSX" and share the dates of the row above.
+// Tables: "Table I – Monthly", "Table II – Semi-Monthly", "Table I A – Quarterly".
+// "…Reinvested Distributions" tables are non-cash and are skipped.
+export function parseGlobalX(text) {
+  const t = htmlToText(text)
+  const heads = []
+  for (const m of t.matchAll(/Table\s+[IVX]+\s*[AB]?\s*[–-]\s*([A-Za-z\- ]{4,40}?)\s+Distributions/g)) {
+    heads.push({ idx: m.index, label: m[1].trim().toLowerCase() })
+  }
+  const headAt = i => { let h = null; for (const x of heads) if (x.idx <= i) h = x; return h }
+
+  const rows = []
+  const main = /\b([A-Z]{3,5}(?:\.[A-Z])?)\s+Global X [^$]{0,160}?(\d{2}\/\d{2}\/\d{4})\s+(\d{2}\/\d{2}\/\d{4})\s+(CAD|USD)\s+\$(\d+\.\d{3,5})\s+(?:TSX|CBOE|NEO|CSE|NYSE)\b/g
+  const alt = /\b([A-Z]{3,5}\.[A-Z])\s+(CAD|USD)\s+\$(\d+\.\d{3,5})\s+(?:TSX|CBOE|NEO|CSE|NYSE)\b/g
+  for (const m of t.matchAll(main)) rows.push({ idx: m.index, sym: m[1], ex: m[2], pay: m[3], cur: m[4], amt: m[5], full: true })
+  for (const m of t.matchAll(alt)) rows.push({ idx: m.index, sym: m[1], cur: m[2], amt: m[3], full: false })
+  rows.sort((a, b) => a.idx - b.idx)
+
+  const out = []
+  let last = null
+  for (const r of rows) {
+    if (r.full) last = { ex: parseSlashDate(r.ex), pay: parseSlashDate(r.pay) }
+    if (!last || !last.ex || !last.pay) continue
+    const h = headAt(r.idx)
+    if (!h || /reinvest/.test(h.label)) continue
+    const frequency = /semi/.test(h.label) ? "semi-monthly" : /quarter/.test(h.label) ? "quarterly" : /annual/.test(h.label) ? "annual" : "monthly"
+    out.push({
+      symbol: r.sym, issuer: "globalx", frequency,
+      exDate: last.ex, payDate: last.pay, amount: parseFloat(r.amt), currency: r.cur,
+    })
+  }
+  return out
+}
+
+// ── Evolve ────────────────────────────────────────────────────────────
+// UltraYield ETFs (BIGY, CANY, …) pay twice a month: a row with the ticker,
+// then a second row with only the dates and amount.
+// "Evolve Funds" (UTES, …) pay monthly: one ex-date / pay date sentence for
+// the whole table, rows are  TICKER[ TICKER.B TICKER.U]  $amt[ USD $amt]  Monthly.
+export function parseEvolve(text) {
+  const t = htmlToText(text)
+  const out = []
+  const split = t.search(/Evolve Funds\s+Ticker\s+Symbol/i)
+  const ultra = split >= 0 ? t.slice(0, split) : t
+  const funds = split >= 0 ? t.slice(split) : ""
+  const intro = split >= 0 ? t.slice(Math.max(0, split - 900), split) : ""
+
+  const re = new RegExp(`(?:\\b([A-Z]{3,5})\\s+)?(${DATE_LONG})\\s+(${DATE_LONG})\\s+\\$(\\d\\.\\d{3,5})`, "g")
+  let cur = null, m
+  while ((m = re.exec(ultra))) {
+    if (m[1] && !["ETF", "USD", "CAD"].includes(m[1])) cur = m[1]
+    if (!cur) continue
+    const ex = parseLongDate(m[2]), pay = parseLongDate(m[3])
+    if (!ex || !pay) continue
+    out.push({ symbol: cur, issuer: "evolve", frequency: "semi-monthly", exDate: ex, payDate: pay, amount: parseFloat(m[4]), currency: "CAD" })
+  }
+
+  if (funds) {
+    const exM = new RegExp(`all other Evolve Funds,? the ex-dividend date and record date is anticipated to be (${DATE_LONG})`, "i").exec(intro)
+      || new RegExp(`ex-dividend date and record date[^.]{0,200}?anticipated to be (${DATE_LONG})`, "i").exec(intro)
+    const payM = new RegExp(`Evolve Funds on record date will receive cash distributions payable on or about (${DATE_LONG})`, "i").exec(intro)
+    const exDate = exM ? parseLongDate(exM[1]) : null
+    const payDate = payM ? parseLongDate(payM[1]) : null
+    if (exDate && payDate) {
+      const row = /((?:[A-Z]{3,5}(?:\.[A-Z])?\s+){1,5})((?:(?:USD\s+)?\$\d\.\d{3,5}\s+){1,4})((?:(?:Monthly|Quarterly|Annually|Semi-Annually)\s*){1,4})/g
+      const stop = new Set(["ETF", "USD", "CAD", "FUND", "INDEX"])
+      for (const r of funds.matchAll(row)) {
+        const amts = [...r[2].matchAll(/(USD\s+)?\$(\d\.\d{3,5})/g)].map(a => ({ usd: !!a[1], amt: parseFloat(a[2]) }))
+        const freqs = r[3].trim().split(/\s+/)
+        let syms = r[1].trim().split(/\s+/).filter(s => !stop.has(s))
+        syms = syms.slice(-amts.length)
+        if (syms.length !== amts.length) continue
+        syms.forEach((s, i) => out.push({
+          symbol: s, issuer: "evolve", frequency: (freqs[i] || freqs[0] || "Monthly").toLowerCase().replace(/ly$/, "ly"),
+          exDate, payDate, amount: amts[i].amt, currency: amts[i].usd || s.endsWith(".U") ? "USD" : "CAD",
+        }))
+      }
+    }
+  }
+  return out
+}
+
+// ── Massive (formerly Polygon.io) — US stocks & ETFs ──────────────────
+// Maps /v3/reference/dividends records. Only regular (CD) and special (SC)
+// cash dividends are kept; capital-gain distributions are dropped.
+const MASSIVE_FREQ = { 52: "weekly", 24: "semi-monthly", 12: "monthly", 4: "quarterly", 2: "semi-annual", 1: "annual" }
+export function mapMassiveRecords(results) {
+  const out = []
+  for (const r of results || []) {
+    const symbol = r.ticker, exDate = r.ex_dividend_date, payDate = r.pay_date
+    const amount = Number(r.cash_amount ?? r.amount)
+    if (!symbol || !exDate || !payDate || !(amount > 0)) continue
+    if (r.dividend_type && !["CD", "SC"].includes(r.dividend_type)) continue
+    out.push({
+      symbol, issuer: "massive", market: "US",
+      frequency: r.dividend_type === "SC" ? "special" : (MASSIVE_FREQ[r.frequency] || "monthly"),
+      exDate, payDate, amount, currency: r.currency || "USD",
+    })
+  }
+  return out
+}

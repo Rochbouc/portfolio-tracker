@@ -8,7 +8,7 @@ import { ensureAnalystEstimate } from "@/api/analystEstimate";
 import RangeBar from "@/components/portfolio/RangeBar";
 import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache, setDividendHistory, getHistoryProfile, getPayoutProfile, enrollDividendPayers, needsLiveSchedule } from "@/api/dividendData";
 import { projectProfile, isRecordedNear, parseISO, toISO } from "@/api/dividendEngine";
-import { loadDeclaredDividends, declaredFor } from "@/api/declaredDividends";
+import { loadDeclaredDividends, declaredFor, declaredFreq, netFactor } from "@/api/declaredDividends";
 import { StockLogo as StockLogoShared } from "@/components/ui/StockPopup";
 import { logout } from "@/components/auth/Login";
 import { ToastProvider, useToast } from "@/components/ui/toast";
@@ -1560,9 +1560,11 @@ function DashboardInner() {
       const decl = declaredFor(st, toISO(from)).filter(e => e.payDate <= toISO(to));
       if (decl.length > 0) {
         const d0 = decl[decl.length - 1];
-        const f = d0.frequency === "semi-monthly" ? 24 : d0.frequency === "quarterly" ? 4 : 12;
+        const f = declaredFreq(d0);
         if (!isRecordedNear(recorded, d0.payDate, f)) {
-          const amt = parseFloat((d0.amount * st.shares).toFixed(2));
+          // scale to what you actually receive (e.g. ~15% under the declared amount for some US funds)
+          const nf = netFactor(dividends.filter(d => d.stock_id === st.id), declaredFor(st), st.shares);
+          const amt = parseFloat((d0.amount * st.shares * nf).toFixed(2));
           if (amt > 0) suggestions.push({
             symbol: st.symbol, name: st.name || st.symbol, amount: amt, date: d0.payDate,
             type: "projected", declared: true, stock_id: st.id,

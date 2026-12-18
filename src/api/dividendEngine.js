@@ -30,6 +30,11 @@ const mode = a => {
   return Number(Object.entries(c).sort((x, y) => y[1] - x[1])[0]?.[0])
 }
 
+// Roundhill weekly funds: ex-date Thursday, pay date Friday (checked against the
+// published distribution history). Your own entries land on random weekdays
+// (whenever you record them), so the learned weekday can't be trusted for these.
+const WEEKLY_PAY_DOW = { QDTE: 5, XDTE: 5, RDTE: 5 }
+
 export function classifyFrequency(medianGapDays) {
   if (medianGapDays <= 10) return 52
   if (medianGapDays <= 20) return 24
@@ -139,7 +144,7 @@ export function buildProfiles(stocks, dividends, transactions = [], today = new 
       payDow: null, payDays: [], payMonths: null, source: "history",
     }
     if (freq === 52) {
-      profile.payDow = mode(pays.slice(-8).map(p => p.d.getDay()))
+      profile.payDow = WEEKLY_PAY_DOW[sym] ?? mode(pays.slice(-8).map(p => p.d.getDay()))
     } else if (freq === 24) {
       const lo = recentPays.map(p => p.d.getDate()).filter(x => x <= 15)
       const hi = recentPays.map(p => p.d.getDate()).filter(x => x > 15)
