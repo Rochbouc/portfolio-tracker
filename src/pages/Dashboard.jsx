@@ -6,7 +6,9 @@ import { Stock, Transaction, Dividend, CashPosition, CashContribution, adjustCas
 import { fetchQuote, fetchQuoteYTD, searchTickers, fetchUSDCADRate } from "@/api/stockSearch";
 import { ensureAnalystEstimate } from "@/api/analystEstimate";
 import RangeBar from "@/components/portfolio/RangeBar";
-import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache } from "@/api/dividendData";
+import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache, setDividendHistory, getHistoryProfile, getPayoutProfile, enrollDividendPayers, needsLiveSchedule } from "@/api/dividendData";
+import { projectProfile, isRecordedNear, parseISO, toISO } from "@/api/dividendEngine";
+import { loadDeclaredDividends, declaredFor } from "@/api/declaredDividends";
 import { StockLogo as StockLogoShared } from "@/components/ui/StockPopup";
 import { logout } from "@/components/auth/Login";
 import { ToastProvider, useToast } from "@/components/ui/toast";
@@ -1003,9 +1005,16 @@ function DashboardInner() {
   // after the second (newer) one, it would silently overwrite the more
   // up-to-date state with a stale snapshot missing the latest addition.
   const loadAllGeneration = useRef(0);
+  const enrolAttempted = useRef(null);
+  // Confirmed distributions published by ETF issuers (see scripts/fetch-declared-dividends.mjs)
+  const [declaredVersion, setDeclaredVersion] = useState(0);
+  useEffect(() => { loadDeclaredDividends().then(() => setDeclaredVersion(v => v + 1)); }, []);
   const loadAll = useCallback(async () => {
     const myGeneration = ++loadAllGeneration.current;
     const [s, t, d, cp, cc] = await Promise.all([Stock.list(), Transaction.list(), Dividend.list(), CashPosition.list(), CashContribution.list()]);
+    // Learn each holding's real pay schedule + per-payment amounts from the
+    // dividends you have recorded (feeds the calendar and the auto suggestions).
+    setDividendHistory(s, d, t);
 
     // Auto-repair annual_dividend records saved as TOTAL instead of PER-SHARE
     // (a past AddStockForm bug — every other part of the app multiplies
@@ -1081,13 +1090,25 @@ function DashboardInner() {
     // suggestions for weeks. Fire-and-forget (doesn't block the page) and
     // self-limiting — once a stock has real schedule data, this stops
     // touching it, so it's safe to run on every load.
-    const needsSchedule = s.filter(st => {
-      if (!(parseFloat(st.shares) > 0)) return false;
-      const sched = getPaySchedule(st.symbol);
-      return !sched.payDay && !sched.payMonths && !sched.payDow;
-    });
+    const needsSchedule = s.filter(needsLiveSchedule);
     if (needsSchedule.length > 0) {
       refreshDividendScheduleCache(needsSchedule).catch(() => {});
+    }
+
+    // Auto-enrol dividend payers: any held stock with no annual_dividend gets
+    // one — from your own recorded payments when you have them, otherwise a
+    // live lookup (this is what makes a newly added stock/ETF join the
+    // auto-dividend list). Background + attempted once per stock per session
+    // so a failed save can never loop.
+    enrolAttempted.current = enrolAttempted.current || new Set();
+    const toEnrol = s.filter(st => !enrolAttempted.current.has(st.id));
+    if (toEnrol.length > 0) {
+      toEnrol.forEach(st => enrolAttempted.current.add(st.id));
+      enrollDividendPayers(toEnrol).then(async updates => {
+        if (!updates || updates.length === 0) return;
+        await Promise.all(updates.map(u => Stock.update(u.id, { annual_dividend: u.annual_dividend, dividend_yield: u.dividend_yield }).catch(() => {})));
+        loadAll();
+      }).catch(() => {});
     }
 
     // Auto-clear implausible annual_dividend values — data providers
@@ -1178,6 +1199,7 @@ function DashboardInner() {
         for (const st of stocks) {
           const f = fresh[st.symbol];
           if (!f || !(f.annualRatePerShare > 0)) continue;
+          if (getHistoryProfile(st.symbol)) continue; // your own recorded payments take priority over web data
           const stored = parseFloat(st.annual_dividend) || 0;
           const pctDiff = stored > 0 ? Math.abs(f.annualRatePerShare - stored) / stored : 1;
           if (stored <= 0 || pctDiff > 0.02) {
@@ -1522,71 +1544,56 @@ function DashboardInner() {
   // ── Pending dividend suggestions ──────────────────────────────────
   // Finds stocks with a payment due in the past 35 days not yet recorded
   const pendingDividendSuggestions = useMemo(() => {
-    const today = new Date();
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 35);
+    const to   = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
     const suggestions = [];
     stocks.forEach(st => {
       if (!st.shares || st.shares <= 0) return;
-      const annualDivPerShare = parseFloat(st.annual_dividend) || 0;
-      const annualDiv = annualDivPerShare * (st.shares || 0);  // total annual
-      if (annualDiv <= 0) return;
-      const sched      = getPaySchedule(st.symbol);
-      const freq       = sched?.frequency || 4;
-      const payDay     = sched?.payDay || null;
-      const payDow     = sched?.payDow != null ? sched.payDow : 5;  // day of week for weekly payers — default Friday, but use the real one when known (e.g. YMAX pays Thursday)
-      const payMonths  = sched?.payMonths || null;
-      const isWeekly   = freq >= 50;
-      const isMonthly  = freq >= 11;
-      const perPayment = annualDiv / freq;
-      if (perPayment <= 0) return;
+      // Profile = learned from your recorded payments when available,
+      // else the live/table schedule. lastDate is cleared so a second account
+      // holding the same symbol still gets its own suggestion.
+      const recorded = dividends.filter(d => d.stock_id === st.id && d.date).map(d => d.date.slice(0, 10));
 
-      // For each day from tomorrow back through the past 35 days, check if a
-      // payment was/is expected. Starting one day ahead (daysAgo = -1) means
-      // the suggestion shows up the day before the actual pay date, so it's
-      // ready to enter as soon as the dividend posts. The 35-day lookback
-      // (rather than 14) ensures a monthly payer's suggestion doesn't age out
-      // and disappear before you get a chance to check the app and record it —
-      // 14 days left a real gap for anyone who doesn't open the app weekly.
-      for (let daysAgo = -1; daysAgo <= 35; daysAgo++) {
-        const checkDate = new Date(today);
-        checkDate.setDate(checkDate.getDate() - daysAgo);
-        const dateStr  = checkDate.toISOString().slice(0,10);
-        const monthKey = dateStr.slice(0,7);
-        const mo       = checkDate.getMonth() + 1;
-        const dom      = checkDate.getDate();
-
-        // Is a payment expected on this date?
-        let expected = false;
-        if (isWeekly && checkDate.getDay() === payDow) expected = true;
-        else if (isMonthly && payDay && dom === payDay) expected = true;
-        else if (isMonthly && !payDay && dom === 15) expected = true;
-        else if (!isWeekly && !isMonthly && payMonths && payMonths.includes(mo) && payDay && dom === payDay) expected = true;
-        else if (!isWeekly && !isMonthly && payMonths && payMonths.includes(mo) && !payDay && dom === 15) expected = true;
-
-        if (!expected) continue;
-
-        // Already recorded for this period?
-        const alreadyRecorded = dividends.some(d => {
-          if (d.stock_id !== st.id) return false;
-          if (isWeekly) return Math.abs(new Date(d.date) - checkDate) < 7 * 86400000;
-          return d.date?.slice(0,7) === monthKey;
-        });
-        if (alreadyRecorded) break;
-
-        suggestions.push({
-          symbol:   st.symbol,
-          name:     st.name || st.symbol,
-          amount:   parseFloat(perPayment.toFixed(2)),
-          date:     dateStr,
-          type:     "projected",
-          stock_id: st.id,
-          daysAgo,
-        });
-        break; // one suggestion per stock
+      // 1) A confirmed (declared) distribution from the issuer wins: exact
+      //    pay date and amount. Used whenever one falls inside the window.
+      const decl = declaredFor(st, toISO(from)).filter(e => e.payDate <= toISO(to));
+      if (decl.length > 0) {
+        const d0 = decl[decl.length - 1];
+        const f = d0.frequency === "semi-monthly" ? 24 : d0.frequency === "quarterly" ? 4 : 12;
+        if (!isRecordedNear(recorded, d0.payDate, f)) {
+          const amt = parseFloat((d0.amount * st.shares).toFixed(2));
+          if (amt > 0) suggestions.push({
+            symbol: st.symbol, name: st.name || st.symbol, amount: amt, date: d0.payDate,
+            type: "projected", declared: true, stock_id: st.id,
+            daysAgo: Math.round((today - parseISO(d0.payDate)) / 86400000),
+          });
+        }
+        return;
       }
+
+      // 2) Otherwise the learned / table schedule.
+      const base = getPayoutProfile(st);
+      if (!base || !(base.perPayPerShare > 0)) return;
+      const profile = { ...base, lastDate: null };
+      const projected = projectProfile(profile, from, to);
+      if (projected.length === 0) return;
+      const latest = projected[projected.length - 1];   // most recent expected payment
+      if (isRecordedNear(recorded, latest.date, profile.freq)) return;
+      const amount = parseFloat((latest.perShare * st.shares).toFixed(2));
+      if (!(amount > 0)) return;
+      suggestions.push({
+        symbol:   st.symbol,
+        name:     st.name || st.symbol,
+        amount,
+        date:     latest.date,
+        type:     "projected",
+        stock_id: st.id,
+        daysAgo:  Math.round((today - parseISO(latest.date)) / 86400000),
+      });
     });
-    // Sort by most recent first
-    return suggestions.sort((a,b) => a.daysAgo - b.daysAgo).slice(0, 15);
-  }, [stocks, dividends]);
+    return suggestions.sort((a, b) => a.daysAgo - b.daysAgo).slice(0, 15);
+  }, [stocks, dividends, declaredVersion]);
   const divStocks = stocks.filter(s => s.dividend_yield);
   const avgYield = divStocks.length > 0 ? divStocks.reduce((s, st) => s + (parseFloat(st.dividend_yield) || 0), 0) / divStocks.length : 0;
 

@@ -5,6 +5,8 @@
  * 3. If Groq key set, ask AI for any stock not in hardcoded table
  */
 
+import { buildProfiles, profileFromSchedule, classifyFrequency } from "./dividendEngine"
+
 const PROXIES = [
   "https://portfolio-tracker-proxy.boucher-roch.workers.dev/?url=",
   "https://api.allorigins.win/raw?url=",
@@ -284,73 +286,72 @@ async function raceProxiesForJson(url) {
   try { return await Promise.any(attempts); } catch { return null; }
 }
 
+// Yahoo's chart API gives EX-dividend dates + amounts (not pay dates), and
+// its meta block usually has no trailingAnnualDividendRate at all — which is
+// why the old live lookup returned "no dividend" for most tickers. So the
+// rate is rebuilt from the dividend EVENTS themselves, and the pay date is
+// estimated as ex-date + a typical lag (replaced by your own recorded pay
+// dates as soon as a holding has history — see dividendEngine.js).
+const PAY_LAG_DAYS = { 52: 2, 24: 5, 12: 8, 4: 21, 2: 21, 1: 21 }
+
 async function fetchFromYahoo(symbol, stock = {}) {
   const { toYahooTicker } = await import("./tickerUtils")
   const yahooTicker = toYahooTicker(symbol, stock)
   try {
-    // events=div pulls actual historical dividend payment dates/amounts —
-    // used to derive the REAL pay day/frequency instead of a hardcoded
-    // guess, so this stays accurate even if a company changes its schedule.
-    const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooTicker)}?interval=1d&range=1y&events=div`;
+    const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooTicker)}?interval=1d&range=2y&events=div`;
     const data = await raceProxiesForJson(url);
-    const meta = data?.chart?.result?.[0]?.meta;
+    const result = data?.chart?.result?.[0];
+    const meta = result?.meta;
     if (!meta) return null;
-
     const price = meta.regularMarketPrice;
-      // trailingAnnualDividendRate is $ per share per year
-      const rate  = meta.trailingAnnualDividendRate;
-      const yld   = meta.trailingAnnualDividendYield ?? meta.dividendYield;
 
-      // Parse real dividend event dates (if present) to derive an actual
-      // pay day / day-of-week / frequency, rather than assuming one.
-      const divEvents = data?.chart?.result?.[0]?.events?.dividends;
-      let derivedPayDay = null, derivedPayDow = null, derivedFrequency = null, derivedPayMonths = null, lastPayDate = null;
-      if (divEvents) {
-        const dates = Object.values(divEvents)
-          .map(e => new Date(e.date * 1000))
-          .sort((a, b) => a - b);
-        if (dates.length > 0) {
-          lastPayDate   = dates[dates.length - 1];
-          // Use UTC, not local time, when reading the day/day-of-week off a
-          // Yahoo event timestamp — interpreting it in the browser's local
-          // timezone can shift it to the wrong calendar day (e.g. a UTC
-          // timestamp near midnight reads back a day earlier in Atlantic
-          // time), silently corrupting the derived pay day.
-          derivedPayDay = lastPayDate.getUTCDate();
-          derivedPayDow = lastPayDate.getUTCDay();
-        }
-        if (dates.length >= 2) {
-          const diffs = [];
-          for (let i = 1; i < dates.length; i++) diffs.push((dates[i] - dates[i-1]) / 86400000);
-          const avg = diffs.reduce((a, b) => a + b, 0) / diffs.length;
-          if      (avg <= 10)  derivedFrequency = 52;
-          else if (avg <= 20)  derivedFrequency = 26;
-          else if (avg <= 35)  derivedFrequency = 12;
-          else if (avg <= 95)  derivedFrequency = 4;
-          else if (avg <= 200) derivedFrequency = 2;
-          else                 derivedFrequency = 1;
-          // Only meaningful for non-monthly/weekly payers (quarterly etc.)
-          if (derivedFrequency < 11) {
-            derivedPayMonths = [...new Set(dates.map(d => d.getUTCMonth() + 1))].sort((a,b) => a-b);
-          }
-        }
-      }
+    // Ex-dates read in UTC (a local-time read can shift the calendar day).
+    const evs = Object.values(result?.events?.dividends || {})
+      .map(e => ({ ts: e.date * 1000, amount: Number(e.amount) || 0 }))
+      .filter(e => e.amount > 0)
+      .sort((a, b) => a.ts - b.ts);
 
-      if (rate && rate > 0) {
-        return {
-          annualRatePerShare: rate,
-          yieldDecimal: yld ?? (price ? rate / price : null),
-          price,
-          payDay: derivedPayDay,
-          payDow: derivedPayDow,
-          payMonths: derivedPayMonths,
-          frequency: derivedFrequency,
-          lastPayDate: lastPayDate ? lastPayDate.toISOString().slice(0,10) : null,
-          source: "yahoo",
-        };
-      }
-      // Even if rate is 0/null, return what we have for non-dividend stocks
+    // Only count it as currently paying if the last event is recent enough
+    const lastEv = evs[evs.length - 1];
+    const ageDays = lastEv ? (Date.now() - lastEv.ts) / 86400000 : Infinity;
+    if (!lastEv || ageDays > 400) {
       return { annualRatePerShare: 0, yieldDecimal: 0, price, source: "yahoo_nodiv" };
+    }
+
+    let freq = 1;
+    if (evs.length >= 2) {
+      const gaps = [];
+      for (let i = 1; i < evs.length; i++) gaps.push((evs[i].ts - evs[i - 1].ts) / 86400000);
+      gaps.sort((a, b) => a - b);
+      freq = classifyFrequency(gaps[Math.floor(gaps.length / 2)]);
+    }
+    // Run-rate: recent per-payment amount × payments per year (captures raises)
+    const take = evs.slice(-(freq >= 52 ? 4 : freq >= 12 ? 3 : 1)).map(e => e.amount);
+    const perPay = take.reduce((a, b) => a + b, 0) / take.length;
+    let rate = perPay * freq;
+    if (meta.trailingAnnualDividendRate > 0 && freq <= 4) rate = meta.trailingAnnualDividendRate;
+    if (!(rate > 0)) return { annualRatePerShare: 0, yieldDecimal: 0, price, source: "yahoo_nodiv" };
+
+    const lag = PAY_LAG_DAYS[freq] ?? 21;
+    const payOf = ts => { const d = new Date(ts + lag * 86400000); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+    const lastPay = payOf(lastEv.ts);
+    const payMonths = freq < 11
+      ? [...new Set(evs.filter(e => (Date.now() - e.ts) / 86400000 <= 400).map(e => payOf(e.ts).getMonth() + 1))].sort((a, b) => a - b)
+      : null;
+
+    return {
+      annualRatePerShare: rate,
+      yieldDecimal: price ? rate / price : null,
+      price,
+      payDay: lastPay.getDate(),
+      payDow: freq >= 52 ? lastPay.getDay() : null,
+      payMonths,
+      frequency: freq,
+      lastPayDate: lastPay.toISOString().slice(0, 10),
+      lastExDate: new Date(lastEv.ts).toISOString().slice(0, 10),
+      payDateIsEstimate: true,
+      source: "yahoo",
+    };
   } catch { return null; }
 }
 
@@ -420,8 +421,8 @@ function lookupKnown(symbol) {
 // dividend event history says — real rate, real last-paid date (so pay
 // day/day-of-week/frequency are derived from reality, not guessed) — and
 // is treated as stale after 30 days so it gets re-checked automatically.
-const SCHEDULE_CACHE_KEY  = "dividend_schedule_cache_v2"  // v2: v1 derived pay day/dow using local timezone instead of UTC, corrupting weekly-payer days for users off UTC
-const LAST_REFRESH_KEY    = "dividend_data_last_refresh_v2"
+const SCHEDULE_CACHE_KEY  = "dividend_schedule_cache_v3"  // v2: v1 derived pay day/dow using local timezone instead of UTC, corrupting weekly-payer days for users off UTC
+const LAST_REFRESH_KEY    = "dividend_data_last_refresh_v3"
 const REFRESH_STALE_DAYS  = 30
 
 function loadScheduleCache() {
@@ -458,20 +459,27 @@ export async function refreshDividendScheduleCache(stocks) {
     try {
       const stock = stocks.find(s => s.symbol === sym)
       const yahoo = await fetchFromYahoo(sym, stock)
-      if (yahoo && yahoo.annualRatePerShare > 0) {
-        const prior = cache[sym.toUpperCase()] || {}
-        cache[sym.toUpperCase()] = {
+      if (!yahoo) continue // network failure — retry next time, don't cache
+      const key = sym.toUpperCase()
+      if (yahoo.annualRatePerShare > 0) {
+        const prior = cache[key] || {}
+        cache[key] = {
           rate:       yahoo.annualRatePerShare,
           payDay:     yahoo.payDay     || prior.payDay     || null,
-          payDow:     yahoo.payDow     || prior.payDow     || null,
+          payDow:     yahoo.payDow     ?? prior.payDow     ?? null,
           payMonths:  yahoo.payMonths  || prior.payMonths  || null,
           frequency:  yahoo.frequency  || prior.frequency  || null,
           lastPayDate: yahoo.lastPayDate || prior.lastPayDate || null,
+          lastExDate: yahoo.lastExDate || null,
+          payDateIsEstimate: true,
           lastChecked: new Date().toISOString(),
         }
         changes[sym] = yahoo
+      } else {
+        // Confirmed non-payer: remember it so it isn't re-queried on every load
+        cache[key] = { rate: 0, noDividend: true, lastChecked: new Date().toISOString() }
       }
-    } catch { /* leave this symbol's cache untouched, retry next month */ }
+    } catch { /* leave this symbol's cache untouched, retry next time */ }
   }
   saveScheduleCache(cache)
   localStorage.setItem(LAST_REFRESH_KEY, new Date().toISOString())
@@ -490,7 +498,51 @@ export function getKnownRatePerShare(symbol) {
 // ── Quick lookup: get payMonths + payDay for a symbol (no network) ─
 // Prefers a fresh (< 30 days old) live-derived cache entry per field,
 // falling back to the hardcoded table for whatever the cache doesn't have.
+// ── Schedules learned from the user's own recorded dividends ─────────
+// Set from the dashboard whenever stocks / dividends / transactions change.
+let historyProfiles = new Map()
+export function setDividendHistory(stocks, dividends, transactions) {
+  try { historyProfiles = buildProfiles(stocks, dividends, transactions) } catch { historyProfiles = new Map() }
+  return historyProfiles
+}
+export function getHistoryProfile(symbol) {
+  return historyProfiles.get((symbol || "").toUpperCase()) || null
+}
+
+// Best available payout profile for a stock record:
+//   1. learned from your recorded payments (real pay dates + amounts)
+//   2. live Yahoo-derived cache (estimated pay dates)
+//   3. hardcoded table
+export function getPayoutProfile(stock) {
+  const h = getHistoryProfile(stock.symbol)
+  if (h && !h.stale) return h
+  const annual = parseFloat(stock.annual_dividend) || 0
+  const sched = getPaySchedule(stock.symbol)
+  const rate = annual > 0 ? annual : (getKnownRatePerShare(stock.symbol) || 0)
+  return profileFromSchedule(stock.symbol, sched, rate)
+}
+
+// True when a held stock has no schedule from history/table AND hasn't been
+// live-checked in the last 30 days (a confirmed non-payer counts as checked).
+export function needsLiveSchedule(stock) {
+  if (!(parseFloat(stock.shares) > 0)) return false
+  if (getHistoryProfile(stock.symbol)) return false
+  if (freshCacheEntry(stock.symbol)) return false
+  const sc = getPaySchedule(stock.symbol)
+  return !sc.payDay && !sc.payMonths && sc.payDow == null
+}
+
 export function getPaySchedule(symbol) {
+  const hist = getHistoryProfile(symbol)
+  if (hist && !hist.stale) {
+    return {
+      payMonths: hist.payMonths,
+      payDay:    hist.payDays[0] || null,
+      payDow:    hist.payDow,
+      frequency: hist.freq,
+      source: "history",
+    }
+  }
   const fresh = freshCacheEntry(symbol)
   const known = lookupKnown(symbol)
   return {
@@ -498,7 +550,55 @@ export function getPaySchedule(symbol) {
     payDay:    (fresh && fresh.payDay)    || (known && known.payDay)    || null,
     payDow:    (fresh && fresh.payDow)    || (known && known.payDow)    || null,
     frequency: (fresh && fresh.frequency) || (known && known.freq)      || 4,
+    source: fresh ? "live_cache" : "table",
   }
+}
+
+// ── Auto-enrol: find paying stocks the app doesn't know about yet ─────
+// Called on load and right after a stock is added. For each held stock with
+// no annual_dividend:
+//   • if you've recorded payments for it → rate comes from your own history
+//   • otherwise one live Yahoo lookup (non-payers are remembered for 30 days)
+// Returns [{ id, annual_dividend, dividend_yield, source }] for the caller to save.
+export async function enrollDividendPayers(stocks) {
+  const updates = []
+  const needLive = []
+  for (const st of stocks || []) {
+    if (!(parseFloat(st.shares) > 0)) continue
+    if (parseFloat(st.annual_dividend) > 0) continue
+    const h = getHistoryProfile(st.symbol)
+    if (h && h.annualPerShare > 0) {
+      const px = parseFloat(st.current_price) || parseFloat(st.avg_cost) || 0
+      updates.push({
+        id: st.id,
+        annual_dividend: parseFloat(h.annualPerShare.toFixed(4)),
+        dividend_yield: px > 0 ? parseFloat(((h.annualPerShare / px) * 100).toFixed(4)) : st.dividend_yield || 0,
+        source: "history",
+      })
+      continue
+    }
+    const entry = loadScheduleCache()[(st.symbol || "").toUpperCase()]
+    if (entry && daysSince(entry.lastChecked) < REFRESH_STALE_DAYS) {
+      if (entry.rate > 0) updates.push({ id: st.id, annual_dividend: parseFloat(entry.rate.toFixed(4)), dividend_yield: st.dividend_yield || 0, source: "live_cache" })
+      continue
+    }
+    needLive.push(st)
+  }
+  if (needLive.length) {
+    const fresh = await refreshDividendScheduleCache(needLive)
+    for (const st of needLive) {
+      const f = fresh[st.symbol]
+      if (f && f.annualRatePerShare > 0) {
+        updates.push({
+          id: st.id,
+          annual_dividend: parseFloat(f.annualRatePerShare.toFixed(4)),
+          dividend_yield: f.yieldDecimal ? parseFloat((f.yieldDecimal * 100).toFixed(4)) : 0,
+          source: "yahoo",
+        })
+      }
+    }
+  }
+  return updates
 }
 
 export async function getDividendData(symbol, shares, avgCost, stock = {}) {

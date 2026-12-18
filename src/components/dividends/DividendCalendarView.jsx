@@ -2,7 +2,9 @@ import { useState, useEffect, useMemo } from "react"
 import { getRate } from "@/api/rateContext"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { CalendarDays, ChevronLeft, ChevronRight, RefreshCw, Loader2, X } from "lucide-react"
-import { getDividendDataBatch, getPaySchedule } from "@/api/dividendData"
+import { getDividendDataBatch, getPaySchedule, getPayoutProfile } from "@/api/dividendData"
+import { projectProfile, isRecordedNear, toISO } from "@/api/dividendEngine"
+import { loadDeclaredDividends, declaredFor } from "@/api/declaredDividends"
 import { StockLogoButton } from "@/components/ui/StockPopup"
 import { cn } from "@/lib/utils"
 
@@ -68,107 +70,47 @@ function buildSchedule(dividends, stocks, divDataBySymbol) {
     events.push({ id:`a_${d.id}`, date:d.date, symbol:stock.symbol, name:stock.name||stock.symbol, amount:d.amount||0, type:"actual", stock, currency:d.currency||stock.currency||"USD" })
   })
 
-  // Projected future dividends
-  Object.entries(divDataBySymbol).forEach(([symbol, data]) => {
-    const stock = stocks.find(s => s.symbol === symbol)
-    if (!stock || !data.annualTotal || data.annualTotal <= 0) return
-
-    const freq      = data.frequency || 4
-    const amtPer    = data.annualTotal / freq
-    const isWeekly  = freq >= 50
-    const dayStep   = freqToDays(freq)
-    const moStep    = freq >= 11 ? 1 : freq >= 3 ? 3 : freq >= 1.5 ? 6 : 12
-
-    // Use known payment day of month if available, otherwise derive from last actual
-    const knownPayDay = data.payDay || null   // e.g. 8 = 8th of month
-    const knownPayDow = data.payDow || null   // e.g. 5 = Friday
-
-    // Find last actual payment date for this stock
-    const lastDates  = dividends
+  // Projected future dividends — one set per stock record (so a symbol held
+  // in several accounts is counted in each), driven by the payout profile:
+  // learned from your recorded payments when available, otherwise the
+  // live/table schedule. Handles weekly, semi-monthly, monthly, quarterly,
+  // semi-annual and annual payers, with weekend pay dates rolled forward.
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  stocks.forEach(stock => {
+    if (!(stock.shares > 0)) return
+    const base = getPayoutProfile(stock)
+    if (!base || !(base.perPayPerShare > 0)) return
+    const profile = { ...base, lastDate: null }
+    const recorded = dividends
       .filter(d => d.stock_id === stock.id && d.date)
-      .map(d => new Date(d.date))
-      .sort((a,b) => b - a)
-    const lastActual = lastDates[0]
-
-    // Determine the payment day to use
-    const payDay = knownPayDay || (lastActual ? lastActual.getDate() : 15)
-
-    let next
-    if (lastActual) {
-      if (isWeekly) {
-        if (knownPayDow != null) {
-          // Snap to the correct day-of-week rather than perpetuating
-          // whatever weekday the last actual entry happened to be recorded
-          // on — if that entry was logged a few days late, blindly adding
-          // 7-day increments from it locks every future projection onto
-          // the wrong day forever (e.g. QDTE showing Monday instead of its
-          // real Friday schedule).
-          next = new Date(lastActual)
-          next.setDate(next.getDate() + ((knownPayDow - next.getDay() + 7) % 7 || 7))
-          while (next <= now) next = addDays(next, 7)
-        } else {
-          next = addDays(lastActual, dayStep)
-          while (next <= now) next = addDays(next, dayStep)
-        }
-      } else {
-        // Advance month-by-month but use the known payDay
-        next = new Date(lastActual.getFullYear(), lastActual.getMonth() + moStep, payDay)
-        while (next <= now) next = new Date(next.getFullYear(), next.getMonth() + moStep, payDay)
-      }
-    } else if (isWeekly) {
-      // Next Friday (or payDow day)
-      const targetDow = knownPayDow || 5
-      next = new Date(now)
-      next.setDate(next.getDate() + ((targetDow - next.getDay() + 7) % 7 || 7))
-    } else if (freq >= 11) {
-      // Start from THIS month if pay day hasn't passed yet, else next month
-      const thisMonthPay = new Date(now.getFullYear(), now.getMonth(), payDay)
-      next = thisMonthPay > now ? thisMonthPay : new Date(now.getFullYear(), now.getMonth() + 1, payDay)
-    } else {
-      // Quarterly: use known pay day in correct quarter month
-      const qm = [0,3,6,9]
-      const nm = qm.find(m => m > now.getMonth())
-      next = nm != null
-        ? new Date(now.getFullYear(), nm, payDay)
-        : new Date(now.getFullYear() + 1, 0, payDay)
-    }
-
-    let cur = new Date(next)
-    let safety = 0
-    while (cur < cutoff && safety < 500) {
-      safety++
-      const dateStr = toDateStr(cur)
-
-      // For weekly: don't skip if there's an actual in the same week (just same month for others)
-      const alreadyRecorded = events.some(e => {
-        if (e.symbol !== symbol || e.type !== "actual") return false
-        if (isWeekly) {
-          // Same week (within 6 days)
-          return Math.abs(new Date(e.date) - cur) < 7 * 86400000
-        }
-        return e.date.slice(0,7) === dateStr.slice(0,7)
+      .map(d => d.date.slice(0, 10))
+    // Confirmed distributions from the issuer (exact date + amount) come first;
+    // projected dates that fall next to a declared one are dropped.
+    const declared = declaredFor(stock, toISO(todayStart))
+    const declaredDates = declared.map(e => e.payDate)
+    declared.forEach(e => {
+      const f = e.frequency === "semi-monthly" ? 24 : e.frequency === "quarterly" ? 4 : 12
+      if (isRecordedNear(recorded, e.payDate, f)) return
+      events.push({
+        id: `d_${stock.id}_${e.payDate}`, date: e.payDate, symbol: stock.symbol,
+        name: stock.name || stock.symbol, amount: e.amount * stock.shares,
+        type: "declared", stock, currency: stock.currency || "USD",
       })
-
-      if (!alreadyRecorded) {
-        events.push({
-          id:     `p_${symbol}_${dateStr}`,
-          date:   dateStr,
-          symbol,
-          name:   stock.name || symbol,
-          amount: amtPer,
-          type:   "projected",
-          stock,
-          currency: stock.currency || "USD",
-        })
-      }
-
-      // Advance to next payment date
-      if (isWeekly) {
-        cur = addDays(cur, dayStep)
-      } else {
-        cur = new Date(cur.getFullYear(), cur.getMonth() + moStep, payDay)
-      }
-    }
+    })
+    projectProfile(profile, todayStart, cutoff).forEach(p => {
+      if (isRecordedNear(recorded, p.date, profile.freq)) return
+      if (declaredDates.length && isRecordedNear(declaredDates, p.date, profile.freq)) return
+      events.push({
+        id:     `p_${stock.id}_${p.date}`,
+        date:   p.date,
+        symbol: stock.symbol,
+        name:   stock.name || stock.symbol,
+        amount: p.perShare * stock.shares,
+        type:   "projected",
+        stock,
+        currency: stock.currency || "USD",
+      })
+    })
   })
 
   return events.sort((a,b) => a.date.localeCompare(b.date))
@@ -197,7 +139,7 @@ function DayPopup({ dateStr, events, onClose }) {
                 <StockLogoButton symbol={e.symbol} name={e.name} size={28} stock={e.stock} />
                 <div>
                   <div className="font-semibold text-sm text-gray-900">{e.symbol}</div>
-                  <div className="text-[11px] text-gray-400">{e.type === "actual" ? "✓ received" : "projected"}</div>
+                  <div className="text-[11px] text-gray-400">{e.type === "actual" ? "✓ received" : e.type === "declared" ? "declared" : "projected"}</div>
                 </div>
               </div>
               <div className={cn("font-bold text-sm", e.type==="actual"?"text-green-700":"text-blue-600")}>
@@ -215,7 +157,7 @@ function DayPopup({ dateStr, events, onClose }) {
 function EventChip({ e }) {
   return (
     <div className={cn("flex items-center gap-0.5 rounded px-0.5 py-0.5 overflow-hidden min-w-0",
-      e.type==="actual" ? "bg-green-100" : "bg-blue-50")}>
+      e.type==="actual" ? "bg-green-100" : e.type==="declared" ? "bg-blue-100" : "bg-blue-50")}>
       <StockLogoButton symbol={e.symbol} name={e.name} size={13} stock={e.stock} />
       <div className="min-w-0 flex-1 overflow-hidden">
         <div className="font-bold truncate text-gray-800 leading-tight" style={{fontSize:"8px"}}>{e.symbol}</div>
@@ -242,6 +184,8 @@ export default function DividendCalendarView({ dividends=[], stocks=[], globalCu
   const [divData,      setDivData]     = useState({})
   const [loading,      setLoading]     = useState(false)
   const [popupDay,     setPopupDay]    = useState(null) // dateStr for popup
+  const [declaredVersion, setDeclaredVersion] = useState(0)
+  useEffect(() => { loadDeclaredDividends().then(() => setDeclaredVersion(v => v + 1)) }, [])
 
   async function loadDivData() {
     if (stocks.length === 0) return
@@ -288,7 +232,7 @@ export default function DividendCalendarView({ dividends=[], stocks=[], globalCu
 
   useEffect(() => { loadDivData() }, [stocks.map(s=>s.id).sort().join(",")])
 
-  const allEvents = useMemo(()=>buildSchedule(dividends,stocks,divData),[dividends,stocks,divData])
+  const allEvents = useMemo(()=>buildSchedule(dividends,stocks,divData),[dividends,stocks,divData,declaredVersion])
 
   const eventsByDate = useMemo(()=>{
     const map={}

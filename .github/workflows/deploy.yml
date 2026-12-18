@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "20 11 * * *"   # daily: refresh issuer distribution announcements
 permissions:
   contents: read
   pages: write
@@ -33,6 +35,9 @@ jobs:
           fi
         env:
           VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
+      - name: Fetch declared ETF distributions (Hamilton, Harvest)
+        run: node scripts/fetch-declared-dividends.mjs
+        continue-on-error: true
       - run: npm run build
         env:
           VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
