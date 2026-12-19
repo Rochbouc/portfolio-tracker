@@ -1577,7 +1577,7 @@ function DashboardInner() {
         const f = declaredFreq(d0);
         if (!isRecordedNear(recorded, d0.payDate, f)) {
           // scale to what you actually receive (e.g. ~15% under the declared amount for some US funds)
-          const nf = netFactor(dividends.filter(d => d.stock_id === st.id), declaredFor(st), st.shares);
+          const nf = netFactor(dividends.filter(d => d.stock_id === st.id), declaredFor(st), st.shares, st);
           const amt = parseFloat((d0.amount * st.shares * nf).toFixed(2));
           if (amt > 0) suggestions.push({
             symbol: st.symbol, name: st.name || st.symbol, amount: amt, date: d0.payDate,

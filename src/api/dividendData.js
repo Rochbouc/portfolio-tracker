@@ -5,7 +5,7 @@
  * 3. If Groq key set, ask AI for any stock not in hardcoded table
  */
 
-import { buildProfiles, profileFromSchedule, classifyFrequency } from "./dividendEngine"
+import { buildProfiles, profileFromSchedule, classifyFrequency, withholdingFactor } from "./dividendEngine"
 
 const PROXIES = [
   "https://portfolio-tracker-proxy.boucher-roch.workers.dev/?url=",
@@ -515,11 +515,20 @@ export function getHistoryProfile(symbol) {
 //   3. hardcoded table
 export function getPayoutProfile(stock) {
   const h = getHistoryProfile(stock.symbol)
-  if (h && !h.stale) return h
+  if (h && !h.stale) {
+    // This account's own recorded amounts win (already what landed in the account).
+    // With none of its own, the amount comes from another account's entries and
+    // gets this account's withholding (15% on US stocks in a TFSA).
+    const own = h.byStock && h.byStock[stock.id]
+    const perPay = own != null ? own : h.perPayPerShare * withholdingFactor(stock)
+    return { ...h, perPayPerShare: perPay, annualPerShare: perPay * h.freq }
+  }
   const annual = parseFloat(stock.annual_dividend) || 0
   const sched = getPaySchedule(stock.symbol)
   const rate = annual > 0 ? annual : (getKnownRatePerShare(stock.symbol) || 0)
-  return profileFromSchedule(stock.symbol, sched, rate)
+  // stored / table / live rates are gross figures; stored rates already carry any withholding applied earlier
+  const gross = annual > 0 ? rate : rate * withholdingFactor(stock)
+  return profileFromSchedule(stock.symbol, sched, gross)
 }
 
 // True when a held stock has no schedule from history/table AND hasn't been
@@ -571,9 +580,11 @@ export function syncRatesFromHistory(stocks) {
     if (!(parseFloat(st.shares) > 0)) continue
     const stored = parseFloat(st.annual_dividend) || 0
     if (!(stored > 0)) continue                 // missing/zero rates are handled by enrollDividendPayers
-    const h = getHistoryProfile(st.symbol)
-    if (!h || h.stale || !(h.annualPerShare > 0)) continue
-    if (h.n < (h.freq >= 12 ? 3 : 2)) continue
+    const hp = getHistoryProfile(st.symbol)
+    if (!hp || hp.stale) continue
+    const h = getPayoutProfile(st)          // this account's own amount (or withholding-adjusted)
+    if (!h || !(h.annualPerShare > 0)) continue
+    if (hp.n < (hp.freq >= 12 ? 3 : 2)) continue
     const ratio = h.annualPerShare / stored
     if (Math.abs(ratio - 1) <= 0.15) continue
     if (ratio > 4) continue
@@ -601,7 +612,7 @@ export async function enrollDividendPayers(stocks) {
   for (const st of stocks || []) {
     if (!(parseFloat(st.shares) > 0)) continue
     if (parseFloat(st.annual_dividend) > 0) continue
-    const h = getHistoryProfile(st.symbol)
+    const h = getHistoryProfile(st.symbol) ? getPayoutProfile(st) : null
     if (h && h.annualPerShare > 0) {
       const px = parseFloat(st.current_price) || parseFloat(st.avg_cost) || 0
       updates.push({

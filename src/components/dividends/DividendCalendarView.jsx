@@ -89,7 +89,7 @@ function buildSchedule(dividends, stocks, divDataBySymbol) {
     const declared = declaredFor(stock, toISO(todayStart))
     const declaredDates = declared.map(e => e.payDate)
     const nf = declared.length
-      ? netFactor(dividends.filter(d => d.stock_id === stock.id), declaredFor(stock), stock.shares)
+      ? netFactor(dividends.filter(d => d.stock_id === stock.id), declaredFor(stock), stock.shares, stock)
       : 1
     declared.forEach(e => {
       const f = declaredFreq(e)

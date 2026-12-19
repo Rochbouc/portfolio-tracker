@@ -5,6 +5,8 @@
  * Both are produced daily by scripts/fetch-declared-dividends.mjs (GitHub Actions)
  * and served from the same site — no CORS proxy, no API key in the browser.
  */
+import { withholdingFactor } from "./dividendEngine"
+
 let entries = []
 let loadPromise = null
 
@@ -53,7 +55,7 @@ export function declaredFor(stock, fromISO = null) {
  * entries agree with the declared amounts (as they do for the Canadian ETFs),
  * or when there are fewer than 2 comparable payments.
  */
-export function netFactor(recorded, declared, shares) {
+export function learnedNetFactor(recorded, declared, shares) {
   if (!recorded?.length || !declared?.length || !(shares > 0)) return 1
   const ratios = []
   for (const d of recorded) {
@@ -70,4 +72,15 @@ export function netFactor(recorded, declared, shares) {
   const med = ratios[Math.floor(ratios.length / 2)]
   if (Math.abs(med - 1) <= 0.03) return 1
   return med >= 0.5 && med <= 1.03 ? Math.round(med * 1000) / 1000 : 1
+}
+
+/**
+ * Factor applied to declared (gross) amounts for one stock record:
+ * the smaller of the withholding rule (15% on US stocks in a TFSA) and what your
+ * own entries show you really receive. So an account that already records net
+ * amounts isn't reduced twice, and an account that receives less than declared
+ * for another reason (as QDTE does) still matches your cash.
+ */
+export function netFactor(recorded, declared, shares, stock = null) {
+  return Math.min(withholdingFactor(stock), learnedNetFactor(recorded, declared, shares))
 }

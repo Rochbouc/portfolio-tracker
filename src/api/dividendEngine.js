@@ -35,6 +35,33 @@ const mode = a => {
 // (whenever you record them), so the learned weekday can't be trusted for these.
 const WEEKLY_PAY_DOW = { QDTE: 5, XDTE: 5, RDTE: 5 }
 
+// US withholding tax: dividends from US-listed securities held in a TFSA lose 15%
+// at source (an RRSP is exempt under the Canada–US treaty; Canadian-listed
+// securities are not affected). Applied wherever the app works from GROSS
+// per-share figures (declared amounts, built-in table, live web data). Amounts
+// learned from what you actually recorded are already what landed in the account.
+export const US_TFSA_WITHHOLDING = 0.85
+export function isUsListed(stock) {
+  return !!stock?.symbol && !/\.(TO|NE|V|CN)$/i.test(stock.symbol) && (stock.currency || "USD") === "USD"
+}
+export function withholdingFactor(stock) {
+  return String(stock?.account_type || "").toUpperCase() === "TFSA" && isUsListed(stock) ? US_TFSA_WITHHOLDING : 1
+}
+
+// Per-share amount to expect for the next payment from past per-share amounts
+// (oldest → newest): average of the last few for frequent payers, the last
+// payment for steady ones (ignoring a one-off spike).
+export function estimatePerPay(vals, freq) {
+  const last = vals[vals.length - 1]
+  if (freq >= 12) {
+    const r = vals.slice(-(freq >= 52 ? 4 : 3))
+    return r.reduce((a, b) => a + b, 0) / r.length
+  }
+  const prev = vals.slice(-4, -1)
+  const med = median(prev)
+  return prev.length >= 2 && med > 0 && Math.abs(last - med) / med > 0.35 ? median([...prev, last]) : last
+}
+
 export function classifyFrequency(medianGapDays) {
   if (medianGapDays <= 10) return 52
   if (medianGapDays <= 20) return 24
@@ -94,8 +121,11 @@ export function buildProfiles(stocks, dividends, transactions = [], today = new 
   for (const [sym, recs] of bySymbol) {
     // date -> { amount, shares } summed across accounts that logged that date
     const byDate = new Map()
+    const ownByStock = new Map()   // stock id -> Map(date -> {amount, shares}): each account's own entries
     for (const st of recs) {
       const txs = txByStock.get(st.id) || []
+      const own = new Map()
+      ownByStock.set(st.id, own)
       for (const d of divByStock.get(st.id) || []) {
         const iso = d.date.slice(0, 10)
         if (iso < horizon) continue
@@ -104,6 +134,9 @@ export function buildProfiles(stocks, dividends, transactions = [], today = new 
         const e = byDate.get(iso) || { amount: 0, shares: 0 }
         e.amount += parseFloat(d.amount); e.shares += sh
         byDate.set(iso, e)
+        const o = own.get(iso) || { amount: 0, shares: 0 }
+        o.amount += parseFloat(d.amount); o.shares += sh
+        own.set(iso, o)
       }
     }
     const isos = [...byDate.keys()].sort()
@@ -125,16 +158,7 @@ export function buildProfiles(stocks, dividends, transactions = [], today = new 
     const stale = (today - last.d) / DAY > interval * 2.2 + 20
 
     // Amount per payment (per share)
-    const recent = pays.slice(-(freq >= 52 ? 4 : freq >= 12 ? 3 : 3)).map(p => p.perShare)
-    let perPay
-    if (freq >= 12) {
-      perPay = recent.reduce((a, b) => a + b, 0) / recent.length
-    } else {
-      const prev = pays.slice(-4, -1).map(p => p.perShare)
-      const med = median(prev)
-      perPay = prev.length >= 2 && med > 0 && Math.abs(last.perShare - med) / med > 0.35
-        ? median([...prev, last.perShare]) : last.perShare
-    }
+    const perPay = estimatePerPay(pays.map(p => p.perShare), freq)
 
     // Schedule shape
     const recentPays = pays.slice(-6)
@@ -157,6 +181,13 @@ export function buildProfiles(stocks, dividends, transactions = [], today = new 
       const step = 12 / freq
       const lm = last.d.getMonth()
       profile.payMonths = Array.from({ length: freq }, (_, i) => ((lm + step * (i + 1)) % 12) + 1).sort((a, b) => a - b)
+    }
+    // Each account's own per-payment amount (an RRSP and a TFSA holding the same
+    // symbol can receive different amounts per share, e.g. after US withholding)
+    profile.byStock = {}
+    for (const [id, own] of ownByStock) {
+      const vals = [...own.keys()].sort().map(k => own.get(k).amount / own.get(k).shares)
+      if (vals.length >= 2) profile.byStock[id] = estimatePerPay(vals, freq)
     }
     profiles.set(sym, profile)
   }
