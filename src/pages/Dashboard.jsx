@@ -6,7 +6,7 @@ import { Stock, Transaction, Dividend, CashPosition, CashContribution, adjustCas
 import { fetchQuote, fetchQuoteYTD, searchTickers, fetchUSDCADRate } from "@/api/stockSearch";
 import { ensureAnalystEstimate } from "@/api/analystEstimate";
 import RangeBar from "@/components/portfolio/RangeBar";
-import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache, setDividendHistory, getHistoryProfile, getPayoutProfile, enrollDividendPayers, needsLiveSchedule } from "@/api/dividendData";
+import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache, setDividendHistory, getHistoryProfile, getPayoutProfile, enrollDividendPayers, needsLiveSchedule, syncRatesFromHistory } from "@/api/dividendData";
 import { projectProfile, isRecordedNear, parseISO, toISO } from "@/api/dividendEngine";
 import { loadDeclaredDividends, declaredFor, declaredFreq, netFactor } from "@/api/declaredDividends";
 import { StockLogo as StockLogoShared } from "@/components/ui/StockPopup";
@@ -1032,6 +1032,7 @@ function DashboardInner() {
       const shares = parseFloat(st.shares) || 0;
       const storedAnnual = parseFloat(st.annual_dividend) || 0;
       if (shares <= 1 || storedAnnual <= 0) continue;
+      if (getHistoryProfile(st.symbol)) continue; // rates for stocks with recorded payments are handled by syncRatesFromHistory below
 
       let referencePerShare = getKnownRatePerShare(st.symbol);
       if (!referencePerShare) {
@@ -1093,6 +1094,19 @@ function DashboardInner() {
     const needsSchedule = s.filter(needsLiveSchedule);
     if (needsSchedule.length > 0) {
       refreshDividendScheduleCache(needsSchedule).catch(() => {});
+    }
+
+    // Keep stored annual rates in line with what you actually receive (from your
+    // own recorded payments). Idempotent: once updated, the rate is within 15% of
+    // history and is left alone on later loads.
+    const rateSync = syncRatesFromHistory(s);
+    if (rateSync.length > 0) {
+      await Promise.all(rateSync.map(u => Stock.update(u.id, { annual_dividend: u.annual_dividend, dividend_yield: u.dividend_yield }).catch(() => {})));
+      for (const u of rateSync) {
+        const idx = s.findIndex(x => x.id === u.id);
+        if (idx !== -1) s[idx] = { ...s[idx], annual_dividend: u.annual_dividend, dividend_yield: u.dividend_yield };
+        console.info(`[dividends] ${u.symbol}: annual rate ${u.from} -> ${u.annual_dividend} per share (from your recorded payments)`);
+      }
     }
 
     // Auto-enrol dividend payers: any held stock with no annual_dividend gets

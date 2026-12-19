@@ -554,6 +554,41 @@ export function getPaySchedule(symbol) {
   }
 }
 
+// ── Keep stored annual rates in line with what you actually receive ───
+// For every held stock whose payments you have recorded, the stored
+// annual_dividend (per share) is compared with the rate your own payments
+// imply. Stored values often come from a stale built-in table, so when they
+// differ by more than 15% the stored value is replaced. Safeguards:
+//   • needs enough history (3+ payments for weekly/monthly payers, 2+ for
+//     quarterly or less) and the schedule must not be stale
+//   • a jump UP of more than 4x is skipped — that points at a recording error
+//     (wrong share count / amount), not a real raise
+//   • an implied yield above 80% is skipped
+// Returns [{ id, symbol, from, annual_dividend, dividend_yield }].
+export function syncRatesFromHistory(stocks) {
+  const updates = []
+  for (const st of stocks || []) {
+    if (!(parseFloat(st.shares) > 0)) continue
+    const stored = parseFloat(st.annual_dividend) || 0
+    if (!(stored > 0)) continue                 // missing/zero rates are handled by enrollDividendPayers
+    const h = getHistoryProfile(st.symbol)
+    if (!h || h.stale || !(h.annualPerShare > 0)) continue
+    if (h.n < (h.freq >= 12 ? 3 : 2)) continue
+    const ratio = h.annualPerShare / stored
+    if (Math.abs(ratio - 1) <= 0.15) continue
+    if (ratio > 4) continue
+    const px = parseFloat(st.current_price) || parseFloat(st.avg_cost) || 0
+    const yieldPct = px > 0 ? (h.annualPerShare / px) * 100 : null
+    if (yieldPct != null && yieldPct > 80) continue
+    updates.push({
+      id: st.id, symbol: st.symbol, from: stored,
+      annual_dividend: parseFloat(h.annualPerShare.toFixed(4)),
+      dividend_yield: yieldPct != null ? parseFloat(yieldPct.toFixed(4)) : (parseFloat(st.dividend_yield) || 0),
+    })
+  }
+  return updates
+}
+
 // ── Auto-enrol: find paying stocks the app doesn't know about yet ─────
 // Called on load and right after a stock is added. For each held stock with
 // no annual_dividend:
