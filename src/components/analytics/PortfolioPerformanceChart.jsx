@@ -1,257 +1,119 @@
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect, useCallback } from "react"
 import { getRate } from "@/api/rateContext"
-import { getYearContributions } from "@/lib/contributions"
+import { toYahooTicker } from "@/api/tickerUtils"
+import { loadYearHistory } from "@/api/priceHistory"
+import { computeYearPerformance, withSoldPositions } from "@/lib/ytdPerformance"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts"
-import { TrendingUp } from "lucide-react"
+import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts"
+import { TrendingUp, RefreshCw } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 const COLORS = {
-  "Total Portfolio":"#3b82f6", RRSP:"#10b981", TFSA:"#f59e0b", Margin:"#8b5cf6",
-  FHSA:"#06b6d4", "Non-Registered":"#ef4444", "Non-Reg":"#ef4444", "Non Registered":"#ef4444", Cash:"#64748b",
+  "Total Portfolio": "#3b82f6", RRSP: "#10b981", TFSA: "#f59e0b", Margin: "#8b5cf6", FHSA: "#06b6d4",
+  "Non-Registered": "#ef4444", "Non-Reg": "#ef4444", "Non Registered": "#ef4444",
+  "S&P 500": "#0f172a", TSX: "#be185d",
 }
 
-function fmtLarge(n) {
-  if (n == null) return "-"
-  if (Math.abs(n) >= 1e6) return "$" + (n/1e6).toFixed(2) + "M"
-  if (Math.abs(n) >= 1e3) return "$" + (n/1e3).toFixed(0) + "K"
-  return "$" + n.toFixed(0)
+const sign = n => (n >= 0 ? "+" : "−")
+function fmtMoney(n, cur) {
+  return new Intl.NumberFormat("en-CA", { style: "currency", currency: cur || "CAD", maximumFractionDigits: 0 }).format(n || 0)
+}
+function fmtSigned(n, cur) { return `${sign(n)}${fmtMoney(Math.abs(n), cur)}` }
+function fmtAxis(n) {
+  const a = Math.abs(n)
+  const s = a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + "K" : a.toFixed(0)
+  return `${n < 0 ? "−" : ""}$${s}`
 }
 
-function fmtCur(n, cur) {
-  return new Intl.NumberFormat("en-CA",{style:"currency",currency:cur||"CAD",maximumFractionDigits:0}).format(n||0)
-}
-
-function CustomTooltip({ active, payload, label, currency }) {
+function Tip({ active, payload, label, mode, cur }) {
   if (!active || !payload?.length) return null
   return (
-    <div className="bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-xs min-w-[160px]">
+    <div className="bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-xs min-w-[170px]">
       <div className="font-semibold text-gray-600 mb-1.5">{label}</div>
-      {payload.filter(p=>p.value!=null).map((p,i) => (
+      {payload.filter(p => p.value != null).map((p, i) => (
         <div key={i} className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-1.5">
-            <div className="w-2 h-2 rounded-sm" style={{background:p.color}}/>
-            <span className="text-gray-500">{p.name}</span>
+            <div className="w-2 h-2 rounded-sm" style={{ background: p.color }} />
+            <span className="text-gray-500">{String(p.name).replace(" %", "")}</span>
           </div>
-          <span className="font-semibold text-gray-900">{fmtLarge(p.value)}</span>
+          <span className={cn("font-semibold", p.value >= 0 ? "text-green-600" : "text-red-500")}>
+            {mode === "pct" ? `${sign(p.value)}${Math.abs(p.value).toFixed(2)}%` : fmtSigned(p.value, cur)}
+          </span>
         </div>
       ))}
     </div>
   )
 }
 
+function Stat({ label, value, tone, sub }) {
+  return (
+    <div>
+      <div className="text-xs text-gray-400">{label}</div>
+      <div className={cn("text-sm font-bold", tone === "pos" ? "text-green-600" : tone === "neg" ? "text-red-500" : "text-gray-900")}>{value}</div>
+      {sub && <div className="text-[10px] text-gray-400">{sub}</div>}
+    </div>
+  )
+}
+
 export default function PortfolioPerformanceChart({
-  stocks = [], prices = {}, transactions = [], cashContributions = [], globalCurrency = "CAD",
-  totalGain: passedGain, totalValue: passedValue, totalCost: passedCost, cashValue = 0, ytdContribOverride = null
+  stocks = [], prices = {}, transactions = [], dividends = [], globalCurrency = "CAD",
+  totalGain, totalValue, totalCost, ytdContribOverride = null,
 }) {
-  const [range, setRange] = useState("ytd")
-  const USD_CAD = getRate()
-  const CAD_USD = 0.73
+  const year = new Date().getFullYear()
+  const [mode, setMode] = useState("usd")                   // "usd" | "pct"
+  const [off, setOff] = useState({})                        // lines the user switched off/on (accounts default off)
+  const [state, setState] = useState({ status: "loading", series: null, failed: [], done: 0, total: 0 })
 
-  function toDisplay(amount, cur) {
-    if (!amount) return 0
-    if (cur === globalCurrency) return amount
-    if (globalCurrency === "CAD" && cur === "USD") return amount * USD_CAD
-    if (globalCurrency === "USD" && cur === "CAD") return amount * CAD_USD
-    return amount
-  }
+  // current holdings + positions sold and removed from the list this year
+  const allStocks = useMemo(() => withSoldPositions(stocks, transactions, year), [stocks, transactions, year])
+  const tickerOf = useCallback(s => toYahooTicker(s.symbol, s), [])
+  const tickerKey = useMemo(() => [...new Set(allStocks.map(tickerOf))].sort().join("|"), [allStocks, tickerOf])
 
-  const currentTotal = passedValue ?? 0
-  const costBasis    = passedCost  ?? 0
-  const totalGain    = passedGain  ?? (currentTotal - costBasis)
-  const totalGainPct = costBasis > 0 ? (totalGain / costBasis) * 100 : 0
-
-  // Get start-of-year value and contributions from transactions
-  const { startValue, ytdContributions, chartData, accountNames } = useMemo(() => {
-    const today = new Date()
-    const yr    = today.getFullYear()
-
-    // Determine date range
-    let startDate
-    if (range === "ytd")      { startDate = new Date(yr, 0, 1) }
-    else if (range === "1y")  { startDate = new Date(today); startDate.setFullYear(today.getFullYear()-1) }
-    else if (range === "2y")  { startDate = new Date(today); startDate.setFullYear(today.getFullYear()-2) }
-    else if (range === "3y")  { startDate = new Date(today); startDate.setFullYear(today.getFullYear()-3) }
-    else if (range === "5y")  { startDate = new Date(today); startDate.setFullYear(today.getFullYear()-5) }
-    else                      { startDate = new Date("2018-01-01") }
-
-    // Get unique accounts
-    const accts = [...new Set(stocks.map(s => s.account_type).filter(Boolean))].sort()
-
-    // Calculate current value per stock
-    const stockValues = {}
-    const stockAcct   = {}
-    const stockCur    = {}
-    stocks.forEach(s => {
-      const p     = prices[s.symbol]?.price ?? s.current_price ?? s.avg_cost ?? 0
-      const val   = toDisplay(p * (s.shares || 0), s.currency || "USD")
-      stockValues[s.id] = val
-      stockAcct[s.id]   = s.account_type || "Other"
-      stockCur[s.id]    = s.currency || "USD"
-    })
-
-    // Build daily data points from transactions
-    // We'll build monthly snapshots between startDate and today
-    const months = []
-    const cur = new Date(startDate.getFullYear(), startDate.getMonth(), 1)
-    while (cur <= today) {
-      months.push(new Date(cur))
-      cur.setMonth(cur.getMonth() + 1)
-    }
-    months.push(new Date(today))
-
-    // For each month: compute portfolio value by tracking which shares were held
-    // Simple approach: use current prices but adjust share counts based on transactions
-    const txByStock = {}
-    transactions.forEach(tx => {
-      const sid = tx.stock_id
-      if (!txByStock[sid]) txByStock[sid] = []
-      txByStock[sid].push(tx)
-    })
-
-    // Compute shares held at each date.
-    // Positions added directly (Add Stock / Import) often have NO buy
-    // transactions at all - e.g. Non-Registered and Margin accounts - so
-    // summing transactions alone gives 0 shares on every date and the
-    // account shows $0 in the chart and tooltip. To handle that, treat any
-    // shares the transactions don't explain as an "opening" balance held
-    // throughout the range: opening = current shares - net of all
-    // transactions. For positions fully built from transactions this is 0,
-    // so their behaviour is unchanged; for direct-entry positions it's the
-    // whole share count; and "today" always equals the real current shares.
-    const stockById = {}
-    stocks.forEach(s => { stockById[s.id] = s })
-    const netAllByStock = {}
-    Object.entries(txByStock).forEach(([sid, txs]) => {
-      netAllByStock[sid] = txs.reduce((n, tx) =>
-        n + (tx.type === "buy" ? (tx.shares || 0) : tx.type === "sell" ? -(tx.shares || 0) : 0), 0)
-    })
-    function sharesAtDate(stockId, date) {
-      const txs = txByStock[stockId] || []
-      const opening = (stockById[stockId]?.shares || 0) - (netAllByStock[stockId] || 0)
-      let shares = opening
-      txs.forEach(tx => {
-        if (new Date(tx.date) <= date) {
-          if (tx.type === "buy")  shares += tx.shares || 0
-          if (tx.type === "sell") shares -= tx.shares || 0
-        }
-      })
-      return Math.max(0, shares)
-    }
-
-    // Contributions: ONLY manual cash Deposit/Withdraw entries (never buy/sell
-    // transactions or dividends). See src/lib/contributions.js for the single
-    // source of truth (shared with Dashboard.jsx and YearOverYear.jsx).
-    let ytdContribs = 0
-    if (range === "ytd") {
-      ytdContribs = getYearContributions(cashContributions, toDisplay, yr)
-    } else {
-      // For other ranges (1y/2y/3y/5y/all), sum logged contributions from the range start date
-      cashContributions.forEach(c => {
-        const cDate = new Date(c.date)
-        if (cDate >= startDate && cDate <= today) {
-          ytdContribs += toDisplay(c.amount || 0, c.currency || "CAD")
-        }
-      })
-    }
-
-    // Build chart points
-    const points = []
-    const interval = range === "ytd" || range === "1y" ? "week" : range === "2y" || range === "3y" ? "month" : "quarter"
-
-    // Generate date points
-    const datePts = []
-    const d = new Date(startDate)
-    while (d <= today) {
-      datePts.push(new Date(d))
-      if (interval === "week")    d.setDate(d.getDate() + 7)
-      else if (interval === "month") d.setMonth(d.getMonth() + 1)
-      else                        d.setMonth(d.getMonth() + 3)
-    }
-    datePts.push(new Date(today))
-
-    // Get YoY history for accurate start-of-year values
-    let yoyHistory = []
+  const load = useCallback(async (force = false) => {
+    if (!tickerKey) { setState({ status: "ready", series: {}, failed: [], done: 0, total: 0 }); return }
+    setState(s => ({ ...s, status: "loading" }))
     try {
-      yoyHistory = JSON.parse(localStorage.getItem("yoy_portfolio_history_v1") || "[]") || []
-    } catch {}
-
-    datePts.forEach(dt => {
-      let total = 0
-      const acctVals = {}
-      // For Jan 1 of current year, use the prior year's actual market value from YoY history
-      const isJan1 = dt.getMonth() === 0 && dt.getDate() === 1 && dt.getFullYear() === yr
-      if (isJan1 && yoyHistory.length) {
-        const prevRow = yoyHistory.find(r => String(r.year) === String(yr - 1))
-        if (prevRow?.marketValue > 0) {
-          // Compute the account breakdown the normal way (shares held × live
-          // price) so RRSP/TFSA/Margin lines stay continuous, but override
-          // just the Total Portfolio number with the accurate YoY year-end
-          // value. Previously this zeroed every account line here, which
-          // is what caused the crash-to-$0 dip right at Jan 1.
-          const acctValsJan1 = {}
-          stocks.forEach(s => {
-            const sh = sharesAtDate(s.id, dt)
-            if (sh <= 0) return
-            const p = prices[s.symbol]?.price ?? s.current_price ?? s.avg_cost ?? 0
-            const val = toDisplay(p * sh, s.currency || "USD")
-            const acct = s.account_type || "Other"
-            acctValsJan1[acct] = (acctValsJan1[acct] || 0) + val
-          })
-          const pt2 = { date: dt.toLocaleDateString("en-CA", {month:"short", day:"numeric"}), "Total Portfolio": Math.round(prevRow.marketValue) }
-          accts.forEach(a => { pt2[a] = Math.round(acctValsJan1[a] || 0) })
-          points.push(pt2)
-          return
-        }
-      }
-      stocks.forEach(s => {
-        const sh = sharesAtDate(s.id, dt)
-        if (sh <= 0) return
-        // Always use live price (not avg_cost) — historical points approximate
-        // value as (shares held on that date × today's live price). We don't
-        // have true historical daily prices, but using avg_cost here crashes
-        // the line down to cost basis for every point except Jan 1 and today.
-        const p = prices[s.symbol]?.price ?? s.current_price ?? s.avg_cost ?? 0
-        const val = toDisplay(p * sh, s.currency || "USD")
-        total += val
-        const acct = s.account_type || "Other"
-        acctVals[acct] = (acctVals[acct] || 0) + val
+      const { series, failed } = await loadYearHistory({
+        tickers: tickerKey.split("|"), year, force,
+        onProgress: (done, total) => setState(s => ({ ...s, done, total })),
       })
-
-      const label = dt.toLocaleDateString("en-CA", {month:"short", day:"numeric", year: range==="all"||range==="5y"?"2-digit":undefined})
-      const pt = { date: label, "Total Portfolio": Math.round(total) }
-      accts.forEach(a => { pt[a] = Math.round(acctVals[a] || 0) })
-      points.push(pt)
-    })
-
-    // Start value = use YearOverYear history for accurate year-end values
-    // For YTD: use prior year's actual market value (not avg_cost based)
-    let startVal = points[0]?.["Total Portfolio"] || 0
-    if (range === "ytd") {
-      try {
-        const yoyHistory = JSON.parse(localStorage.getItem("yoy_portfolio_history_v1") || "null")
-        if (yoyHistory?.length) {
-          const prevYearRow = yoyHistory.find(r => String(r.year) === String(yr - 1))
-          if (prevYearRow?.marketValue > 0) startVal = prevYearRow.marketValue
-        }
-      } catch {}
+      setState(s => ({ ...s, status: Object.keys(series).length ? "ready" : "error", series, failed }))
+    } catch {
+      setState(s => ({ ...s, status: "error", series: null }))
     }
+  }, [tickerKey, year])
+  useEffect(() => { load(false) }, [load])
 
-    return { startValue: startVal, ytdContributions: ytdContribs, chartData: points, accountNames: accts }
-  }, [stocks, prices, transactions, range, globalCurrency])
+  const livePrices = useMemo(() => {
+    const m = {}
+    stocks.forEach(s => { const p = prices[s.symbol]?.price ?? s.current_price; if (p > 0) m[s.symbol] = p })
+    return m
+  }, [stocks, prices])
 
-  // YTD gain excluding contributions
-  // Gain is on holdings only — cash is shown in Current Value but is not a gain
-  // YTD contribution = the number entered in Projection at 60 (CAD → display currency)
-  const ytdContribShown = (range === "ytd" && ytdContribOverride != null)
-    ? toDisplay(ytdContribOverride, "CAD") : ytdContributions
-  // Current total includes cash
-  const gainExContrib = currentTotal - startValue - ytdContribShown
-  const gainExContribPct = startValue > 0 ? (gainExContrib / startValue) * 100 : 0
+  const perf = useMemo(() => {
+    if (!state.series) return null
+    return computeYearPerformance({
+      stocks: allStocks, transactions, dividends, series: state.series, tickerOf,
+      livePrices, globalCurrency, fallbackFx: getRate(), today: new Date(), year,
+    })
+  }, [state.series, allStocks, transactions, dividends, livePrices, globalCurrency, tickerOf, year])
 
-  const RANGES = [
-    ["ytd","YTD"],["1y","1Y"],["2y","2Y"],["3y","3Y"],["5y","5Y"],["all","All"]
-  ]
+  // results of earlier years, saved by the Year-over-Year widget
+  const earlier = useMemo(() => {
+    try {
+      const rows = JSON.parse(localStorage.getItem("yoy_portfolio_history_v1") || "[]") || []
+      return rows.filter(r => r.year < year && typeof r.pctChange === "number").slice(-3).reverse()
+    } catch { return [] }
+  }, [year])
+
+  const S = perf?.summary
+  const accounts = perf?.accounts || []
+  const lineOn = k => (k in off ? off[k] : false)           // accounts & benchmarks start hidden
+  const toggle = k => setOff(o => ({ ...o, [k]: !lineOn(k) }))
+  const suffix = mode === "pct" ? " %" : ""
+  const totalKey = `Total Portfolio${suffix}`
+  const tone = n => (n > 0 ? "pos" : n < 0 ? "neg" : undefined)
+  const ytdContrib = ytdContribOverride != null ? ytdContribOverride : null
 
   return (
     <Card className="bg-white">
@@ -259,84 +121,125 @@ export default function PortfolioPerformanceChart({
         <div className="flex items-center justify-between flex-wrap gap-2">
           <CardTitle className="text-sm flex items-center gap-2">
             <TrendingUp className="h-4 w-4 text-blue-500" />
-            Portfolio Performance
-            <span className="text-xs font-normal text-gray-400">({globalCurrency})</span>
+            Portfolio Performance — {year}
+            <span className="text-xs font-normal text-gray-400">({globalCurrency}) · starts over every January 1</span>
           </CardTitle>
-          <div className="flex rounded border overflow-hidden text-xs">
-            {RANGES.map(([v,label]) => (
-              <button key={v} onClick={() => setRange(v)}
-                className={cn("px-2 py-1 font-medium transition-colors",
-                  range===v ? "bg-gray-900 text-white" : "bg-white text-gray-400 hover:bg-gray-100")}>
-                {label}
+          <div className="flex items-center gap-2">
+            <button onClick={() => load(true)} title="Reload daily prices"
+              className="p-1 rounded border text-gray-400 hover:bg-gray-100">
+              <RefreshCw className={cn("h-3 w-3", state.status === "loading" && "animate-spin")} />
+            </button>
+            <div className="flex rounded border overflow-hidden text-xs">
+              {[["usd", "$ Result"], ["pct", "% Return"]].map(([v, l]) => (
+                <button key={v} onClick={() => setMode(v)}
+                  className={cn("px-2 py-1 font-medium transition-colors", mode === v ? "bg-gray-900 text-white" : "bg-white text-gray-400 hover:bg-gray-100")}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {S && (
+          <div className="flex gap-5 mt-1.5 flex-wrap">
+            <Stat label={`${year} return`} value={`${sign(S.returnPct)}${Math.abs(S.returnPct).toFixed(2)}%`} tone={tone(S.returnPct)} sub="excl. new money" />
+            <Stat label="Gain / loss on holdings" value={fmtSigned(S.priceResult, globalCurrency)} tone={tone(S.priceResult)} />
+            <Stat label="Dividends received" value={fmtSigned(S.dividends, globalCurrency)} tone={tone(S.dividends)} />
+            <Stat label={`Total result ${year}`} value={fmtSigned(S.totalResult, globalCurrency)} tone={tone(S.totalResult)} />
+            <Stat label="Holdings on Jan 1" value={fmtMoney(S.startValue, globalCurrency)} />
+            <Stat label="Holdings now" value={fmtMoney(S.endValue, globalCurrency)} />
+          </div>
+        )}
+
+        {/* lines */}
+        {perf && (
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            <span className="flex items-center gap-1.5 text-xs text-gray-700 px-2 py-0.5">
+              <span className="w-3 h-1.5 rounded-sm" style={{ background: COLORS["Total Portfolio"] }} />Total Portfolio
+            </span>
+            {accounts.map(a => (
+              <button key={a} onClick={() => toggle(a)}
+                className={cn("flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border transition-colors",
+                  lineOn(a) ? "bg-gray-50 border-gray-300 text-gray-700" : "border-transparent text-gray-300 hover:text-gray-500")}>
+                <span className="w-3 h-1.5 rounded-sm" style={{ background: COLORS[a] || "#6b7280" }} />{a}
               </button>
             ))}
+            {mode === "pct" && perf.hasSp && (
+              <button onClick={() => toggle("S&P 500")}
+                className={cn("flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border transition-colors",
+                  lineOn("S&P 500") ? "bg-gray-50 border-gray-300 text-gray-700" : "border-transparent text-gray-300 hover:text-gray-500")}>
+                <span className="w-3 h-1.5 rounded-sm" style={{ background: COLORS["S&P 500"] }} />S&amp;P 500
+              </button>
+            )}
+            {mode === "pct" && perf.hasTsx && (
+              <button onClick={() => toggle("TSX")}
+                className={cn("flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border transition-colors",
+                  lineOn("TSX") ? "bg-gray-50 border-gray-300 text-gray-700" : "border-transparent text-gray-300 hover:text-gray-500")}>
+                <span className="w-3 h-1.5 rounded-sm" style={{ background: COLORS.TSX }} />TSX
+              </button>
+            )}
           </div>
-        </div>
-
-        {/* Stats */}
-        <div className="flex gap-5 mt-1.5 flex-wrap">
-          <div>
-            <div className="text-xs text-gray-400">Total Invested</div>
-            <div className="text-sm font-bold text-gray-700">{fmtCur(costBasis, globalCurrency)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400">Current Value</div>
-            <div className="text-sm font-bold text-gray-900">{fmtCur(currentTotal, globalCurrency)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400">Total Return (incl. contributions)</div>
-            <div className={cn("text-sm font-bold", totalGain>=0?"text-green-600":"text-red-500")}>
-              {totalGain>=0?"+":""}{fmtCur(totalGain, globalCurrency)}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400">
-              {range==="ytd"?"YTD":"Period"} gain excl. contributions {ytdContribShown > 0 ? `(−${fmtLarge(ytdContribShown)} contrib)` : ""}
-            </div>
-            <div className={cn("text-sm font-bold", gainExContrib>=0?"text-green-600":"text-red-500")}>
-              {gainExContrib>=0?"+":""}{fmtCur(gainExContrib, globalCurrency)} ({gainExContribPct>=0?"+":""}{gainExContribPct.toFixed(2)}%)
-            </div>
-          </div>
-        </div>
-
-        {/* Legend */}
-        <div className="flex flex-wrap gap-2 mt-2">
-          {["Total Portfolio", ...accountNames].map((key,i) => (
-            <div key={key} className="flex items-center gap-1.5 text-xs text-gray-600">
-              <div className="w-3 h-1.5 rounded-sm" style={{background: COLORS[key] || "#6b7280"}}/>
-              {key}
-            </div>
-          ))}
-        </div>
+        )}
       </CardHeader>
 
       <CardContent className="pt-1">
-        {chartData.length === 0 ? (
-          <div className="text-center py-12 text-gray-400 text-sm">Add transactions to see portfolio performance.</div>
+        {state.status === "loading" && !perf ? (
+          <div className="text-center py-12 text-gray-400 text-sm">
+            Loading real daily prices for {year}… {state.total > 0 && `${state.done}/${state.total}`}
+          </div>
+        ) : !perf || perf.points.length < 2 ? (
+          <div className="text-center py-12 text-sm text-gray-400">
+            Price history isn't available right now.
+            <button onClick={() => load(true)} className="ml-2 underline text-blue-500">Try again</button>
+          </div>
         ) : (
-          <ResponsiveContainer width="100%" height={220}>
-            <AreaChart data={chartData} margin={{top:4,right:4,left:0,bottom:0}}>
+          <ResponsiveContainer width="100%" height={240}>
+            <ComposedChart data={perf.points} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
               <defs>
-                {["Total Portfolio",...accountNames].map((key,i) => (
-                  <linearGradient key={key} id={`grad-${i}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%"  stopColor={COLORS[key]||"#6b7280"} stopOpacity={0.15}/>
-                    <stop offset="95%" stopColor={COLORS[key]||"#6b7280"} stopOpacity={0.02}/>
-                  </linearGradient>
-                ))}
+                <linearGradient id="gradTotal" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={COLORS["Total Portfolio"]} stopOpacity={0.18} />
+                  <stop offset="95%" stopColor={COLORS["Total Portfolio"]} stopOpacity={0.02} />
+                </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" vertical={false}/>
-              <XAxis dataKey="date" tick={{fontSize:10,fill:"#9ca3af"}} axisLine={false} tickLine={false} interval="preserveStartEnd"/>
-              <YAxis tick={{fontSize:10,fill:"#9ca3af"}} axisLine={false} tickLine={false} width={58} tickFormatter={fmtLarge}/>
-              <Tooltip content={<CustomTooltip currency={globalCurrency}/>}/>
-              <Area type="monotone" dataKey="Total Portfolio" stroke={COLORS["Total Portfolio"]} strokeWidth={2.5}
-                fill="url(#grad-0)" dot={false}/>
-              {accountNames.map((acct,i) => (
-                <Area key={acct} type="monotone" dataKey={acct} stroke={COLORS[acct]||"#6b7280"}
-                  strokeWidth={1.5} strokeDasharray="4 2" fill={`url(#grad-${i+1})`}
-                  dot={false}/>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" vertical={false} />
+              <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#9ca3af" }} axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={40} />
+              <YAxis tick={{ fontSize: 10, fill: "#9ca3af" }} axisLine={false} tickLine={false} width={58}
+                tickFormatter={v => (mode === "pct" ? `${v}%` : fmtAxis(v))} domain={["auto", "auto"]} />
+              <ReferenceLine y={0} stroke="#9ca3af" strokeDasharray="2 2" />
+              <Tooltip content={<Tip mode={mode} cur={globalCurrency} />} />
+              <Area type="monotone" dataKey={totalKey} name="Total Portfolio" stroke={COLORS["Total Portfolio"]}
+                strokeWidth={2.5} fill="url(#gradTotal)" dot={false} isAnimationActive={false} />
+              {accounts.filter(lineOn).map(a => (
+                <Line key={a} type="monotone" dataKey={`${a}${suffix}`} name={a} stroke={COLORS[a] || "#6b7280"}
+                  strokeWidth={1.5} strokeDasharray="4 2" dot={false} isAnimationActive={false} />
               ))}
-            </AreaChart>
+              {mode === "pct" && lineOn("S&P 500") && perf.hasSp && (
+                <Line type="monotone" dataKey="S&P 500 %" name="S&P 500" stroke={COLORS["S&P 500"]} strokeWidth={1.5} dot={false} isAnimationActive={false} />
+              )}
+              {mode === "pct" && lineOn("TSX") && perf.hasTsx && (
+                <Line type="monotone" dataKey="TSX %" name="TSX" stroke={COLORS.TSX} strokeWidth={1.5} dot={false} isAnimationActive={false} />
+              )}
+            </ComposedChart>
           </ResponsiveContainer>
+        )}
+
+        {perf && (
+          <div className="mt-2 space-y-0.5 text-[11px] text-gray-400">
+            <div>
+              Uses real daily closing prices and the dates/prices of your buys and sells; new money you add never counts as a gain.
+              Cash balances are not included.
+              {ytdContrib > 0 && ` Contributed this year: ${fmtMoney(ytdContrib, "CAD")}.`}
+            </div>
+            {earlier.length > 0 && (
+              <div>Earlier years: {earlier.map(r => `${r.year} ${sign(r.pctChange)}${Math.abs(r.pctChange).toFixed(1)}%`).join(" · ")}</div>
+            )}
+            {perf.missing.length > 0 && (
+              <div className="text-amber-600">No price history for {perf.missing.length} holding{perf.missing.length > 1 ? "s" : ""} ({perf.missing.slice(0, 6).join(", ")}{perf.missing.length > 6 ? "…" : ""}) — shown flat, so their price moves aren't included.</div>
+            )}
+            {state.failed.length > 0 && state.status === "ready" && (
+              <div className="text-amber-600">Couldn't load {state.failed.length} price series just now. Use the reload button to retry.</div>
+            )}
+          </div>
         )}
       </CardContent>
     </Card>

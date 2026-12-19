@@ -1794,7 +1794,7 @@ function DashboardInner() {
 
       <div className="max-w-screen-xl mx-auto px-4 py-4">
         <Widget id="perf_chart" tabId="main" title="Portfolio Performance" defaultSize="full">
-          <PortfolioPerformanceChart stocks={stocks} ytdContribOverride={projYearContribCAD} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} />
+          <PortfolioPerformanceChart stocks={stocks} dividends={dividends} ytdContribOverride={projYearContribCAD} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} />
         </Widget>
 
         {/* Stats cards — each individually resizable/removable */}
@@ -2233,7 +2233,7 @@ function DashboardInner() {
                     const colors   = ["#3b82f6","#10b981","#f59e0b","#ef4444","#8b5cf6","#06b6d4","#84cc16","#f97316","#ec4899","#6b7280"];
                     return (
                     <div className="space-y-4">
-                      <WidgetErrorBoundary title="Portfolio Performance"><PortfolioPerformanceChart stocks={stocks} ytdContribOverride={projYearContribCAD} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} /></WidgetErrorBoundary>
+                      <WidgetErrorBoundary title="Portfolio Performance"><PortfolioPerformanceChart stocks={stocks} dividends={dividends} ytdContribOverride={projYearContribCAD} cashValue={totalCash} prices={prices} transactions={transactions} cashContributions={cashContributions} globalCurrency={globalCurrency} totalGain={totalGain} totalValue={totalValue} totalCost={totalCost} /></WidgetErrorBoundary>
                       <div className="flex flex-wrap gap-4">
                         <div className="flex-1 min-w-[300px]">
                           <WidgetErrorBoundary title="Sector Allocation">
