@@ -1473,12 +1473,16 @@ function DashboardInner() {
       })
       // From year-end archives (already split CAD/USD)
       const archive = JSON.parse(localStorage.getItem("dividend_archive") || "{}")
-      Object.values(archive).forEach(yr => {
+      // The archive is a SUMMARY of a year's entries, which stay in the dividends list
+      // ("nothing is deleted"). Counting both would double the year, so an archived
+      // year is only added when its individual entries are no longer in the list.
+      Object.entries(archive).forEach(([archYear, yr]) => {
+        if (dividends.some(d => d.date?.startsWith(String(archYear)))) return
         total += (yr.CAD || 0) + (yr.USD || 0) * rate
       })
       return total
     } catch { return 0 }
-  }, [stocks, USD_CAD]);
+  }, [stocks, USD_CAD, dividends]);
   // Current year only — stock entries only
   // Current year — ALL dividends including cash (for main card total)
   const thisYearDivsCAD = dividends.filter(d => d.date?.slice(0,4) === String(thisYear)).reduce((s, d) => {

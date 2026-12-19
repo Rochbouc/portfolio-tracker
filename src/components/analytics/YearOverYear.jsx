@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import { convertDiv } from "@/lib/dividendFx"
 import { getRate } from "@/api/rateContext"
 import { getYearContributions } from "@/lib/contributions"
@@ -135,6 +135,29 @@ export default function YearOverYearPerformance({ stocks=[], transactions=[], ca
       return { ...row, pctChange, pctWithDiv, idxChanges }
     })
   }, [history, liveMarketValue, currentYearContrib, currentYearDivs, totalValue, cashValue, totalDividendsReceived, estAnnualDividends, stocks])
+  // Year-end snapshot: once a day (after prices have loaded) the live row for the
+  // current year is saved into the stored history. On Jan 1 that saved row is
+  // the finished year and becomes the starting value for the new year — nothing
+  // has to be typed in by hand. (Before, the stored current-year row was only a
+  // stale default and was never updated.)
+  useEffect(() => {
+    const live = fullData.find(r => r.isLive)
+    if (!live || !(live.marketValue > 0) || Object.keys(prices || {}).length === 0) return
+    const today = new Date().toISOString().slice(0, 10)
+    if (history.find(r => r.year === currentYear)?.savedAt === today) return
+    const snap = {
+      year: currentYear,
+      invested: Math.round(live.invested),
+      marketValue: Math.round(live.marketValue * 100) / 100,
+      cashDep: Math.round(live.cashDep * 100) / 100,
+      projDiv: live.projDiv,
+      actDiv: Math.round(live.actDiv * 100) / 100,
+      savedAt: today,
+    }
+    const updated = [...history.filter(r => r.year !== currentYear), snap].sort((a, b) => a.year - b.year)
+    save(updated); setHistory(updated)
+  }, [fullData, prices])
+
   // Chart data
   const chartData = fullData.map(r => ({
     year: String(r.year),
