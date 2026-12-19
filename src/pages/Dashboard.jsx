@@ -1556,8 +1556,15 @@ function DashboardInner() {
     } catch { return { year: new Date().getFullYear(), RRSP: {}, TFSA: {}, room: {} } }
   }, [])
 
-  const estAnnualDividends = stocks.reduce((s, st) =>
-    s + toGlobalCurrency((parseFloat(st.annual_dividend) || 0) * (st.shares || 0), st.currency || "USD"), 0);
+  // Same source as the dividend calendar: each holding's payout profile (learned from your
+  // recorded payments, otherwise the live/table schedule) gives the annual amount per share,
+  // so this card and the calendar's monthly amounts agree. A holding with no profile falls
+  // back to its stored annual_dividend.
+  const estAnnualDividends = stocks.reduce((s, st) => {
+    const prof = getPayoutProfile(st);
+    const perShare = prof && prof.annualPerShare > 0 ? prof.annualPerShare : (parseFloat(st.annual_dividend) || 0);
+    return s + toGlobalCurrency(perShare * (st.shares || 0), st.currency || "USD");
+  }, 0);
 
   // ── Pending dividend suggestions ──────────────────────────────────
   // Finds stocks with a payment due in the past 35 days not yet recorded
