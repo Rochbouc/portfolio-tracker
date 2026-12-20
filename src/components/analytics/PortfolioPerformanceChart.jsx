@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useCallback } from "react"
 import { getRate } from "@/api/rateContext"
 import { toYahooTicker } from "@/api/tickerUtils"
 import { loadYearHistory } from "@/api/priceHistory"
+import { getProjectionYearSummary } from "@/components/analytics/ProjectionAt60"
 import { computeYearPerformance, buildPositions } from "@/lib/ytdPerformance"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts"
@@ -109,9 +110,29 @@ export default function PortfolioPerformanceChart({
   }, [year])
 
   const S = perf?.summary
+
+  // Year result, calculated the way your Projection table does it:
+  //   gain   = total now − January 1 balance − money added this year
+  //   return = gain ÷ January 1 balance   (the January balance only)
+  const base = useMemo(() => getProjectionYearSummary(), [totalValue])
+  const haveBase = !!(base && base.prevActual > 0 && totalValue > 0)
+  const janBalance = haveBase ? base.prevActual : (S?.startValue || 0)
+  const moneyAdded = haveBase ? base.contrib : (ytdContribOverride || 0)
+  const yearGain = haveBase ? totalValue - janBalance - moneyAdded : null
+  const yearReturn = haveBase ? (yearGain / janBalance) * 100 : (S?.returnPct ?? null)
   const accounts = perf?.accounts || []
   const lineOn = k => (k in off ? off[k] : false)           // accounts & benchmarks start hidden
   const toggle = k => setOff(o => ({ ...o, [k]: !lineOn(k) }))
+  const chartPoints = useMemo(() => {
+    if (!perf) return []
+    if (!haveBase) return perf.points
+    return perf.points.map(p => {
+      const q = { ...p }
+      q["Total Portfolio %"] = +((p["Total Portfolio"] / janBalance) * 100).toFixed(2)
+      accounts.forEach(a => { q[`${a} %`] = +((p[a] / janBalance) * 100).toFixed(2) })
+      return q
+    })
+  }, [perf, haveBase, janBalance, accounts])
   const suffix = mode === "pct" ? " %" : ""
   const totalKey = `Total Portfolio${suffix}`
   const tone = n => (n > 0 ? "pos" : n < 0 ? "neg" : undefined)
@@ -143,13 +164,18 @@ export default function PortfolioPerformanceChart({
         </div>
 
         {S && (
-          <div className="flex gap-5 mt-1.5 flex-wrap">
-            <Stat label={`${year} return`} value={`${sign(S.returnPct)}${Math.abs(S.returnPct).toFixed(2)}%`} tone={tone(S.returnPct)} sub="excl. new money" />
-            <Stat label="Gain / loss on holdings" value={fmtSigned(S.priceResult, globalCurrency)} tone={tone(S.priceResult)} />
-            <Stat label="Dividends received" value={fmtSigned(S.dividends, globalCurrency)} tone={tone(S.dividends)} />
-            <Stat label={`Total result ${year}`} value={fmtSigned(S.totalResult, globalCurrency)} tone={tone(S.totalResult)} />
-            <Stat label="Holdings on Jan 1" value={fmtMoney(S.startValue, globalCurrency)} />
-            <Stat label="Holdings now" value={fmtMoney(S.endValue, globalCurrency)} />
+          <div className="mt-1.5 space-y-1">
+            <div className="flex gap-5 flex-wrap">
+              <Stat label={`${year} return`} value={yearReturn == null ? "—" : `${sign(yearReturn)}${Math.abs(yearReturn).toFixed(2)}%`} tone={tone(yearReturn)} sub={haveBase ? "gain ÷ Jan 1 balance" : "excl. new money"} />
+              <Stat label={`Gain ${year}`} value={fmtSigned(haveBase ? yearGain : S.totalResult, globalCurrency)} tone={tone(haveBase ? yearGain : S.totalResult)} sub={haveBase ? "total now − Jan 1 − money added" : undefined} />
+              <Stat label="Jan 1 balance" value={fmtMoney(janBalance, globalCurrency)} />
+              <Stat label="Money added" value={fmtMoney(moneyAdded, globalCurrency)} />
+              <Stat label="Total now" value={fmtMoney(haveBase ? totalValue : S.endValue, globalCurrency)} />
+            </div>
+            <div className="text-[11px] text-gray-400">
+              The chart shows how your holdings did day by day: {fmtSigned(S.priceResult, globalCurrency)} price change + {fmtSigned(S.dividends, globalCurrency)} dividends.
+              {haveBase && " The year gain above also includes cash, so the two can differ slightly."}
+            </div>
           </div>
         )}
 
@@ -196,7 +222,7 @@ export default function PortfolioPerformanceChart({
           </div>
         ) : (
           <ResponsiveContainer width="100%" height={240}>
-            <ComposedChart data={perf.points} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+            <ComposedChart data={chartPoints} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="gradTotal" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={COLORS["Total Portfolio"]} stopOpacity={0.18} />
@@ -229,7 +255,7 @@ export default function PortfolioPerformanceChart({
           <div className="mt-2 space-y-0.5 text-[11px] text-gray-400">
             <div>
               Uses real daily closing prices and the dates/prices of your buys and sells; new money you add never counts as a gain.
-              Cash balances are not included.
+              {mode === "pct" && haveBase ? " Percent view = result ÷ your January 1 balance." : ""}
               {ytdContrib > 0 && ` Contributed this year: ${fmtMoney(ytdContrib, "CAD")}.`}
             </div>
             {earlier.length > 0 && (

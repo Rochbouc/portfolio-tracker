@@ -293,6 +293,21 @@ export function getProjectionYearContribution() {
   } catch { return null }
 }
 
+// Last year's locked balance and this year's money added, exactly as the projection table
+// has them — so other widgets can use the same "gain ÷ Jan 1 balance" method.
+export function getProjectionYearSummary() {
+  try {
+    const roch = loadAccounts()?.roch
+    if (!roch) return null
+    const age = new Date().getFullYear() - 1973
+    return {
+      age,
+      prevActual: parseFloat(roch.actuals?.[age - 1]) || 0,
+      contrib: parseFloat(roch.contributions?.[age]) || 0,
+    }
+  } catch { return null }
+}
+
 export default function ProjectionAt60({ stocks = [], prices = {}, totalValue = 0, onContribChange }) {
   const [accounts,      setAccounts]      = useState(() => loadAccounts())
   const [settings,      setSettings]      = useState(() => {
