@@ -1940,18 +1940,28 @@ function DashboardInner() {
                               (holdingSearch ? Object.keys(filteredGrouped) : allAccountNames).map(account => {
                                 const acctStocks = filteredGrouped[account] || [];
                                 const cash = cashByAccount[account] || {};
-                                const avNative = acctStocks.reduce((s, st) => { const p = prices[st.symbol]?.price ?? st.avg_cost; return s + p * st.shares; }, 0);
                                 const cashUSD = cash["USD"] || 0;
                                 const cashCAD = cash["CAD"] || 0;
-                                const ac = acctStocks.reduce((s, st) => s + st.avg_cost * st.shares, 0);
-                                const ag = avNative - ac;
-                                const agp = ac > 0 ? (ag / ac) * 100 : 0;
                                 const isOpen = expandedAccount[account] !== false;
                                 const acctCurrency = accountCurrency[account] || "CAD";
-                                const avUSD = acctStocks.reduce((s, st) => { const p = prices[st.symbol]?.price ?? st.avg_cost; const val = p * st.shares; return s + (st.currency === "CAD" ? val * 0.73 : val); }, 0);
-                                const avCAD = acctStocks.reduce((s, st) => { const p = prices[st.symbol]?.price ?? st.avg_cost; const val = p * st.shares; return s + (st.currency === "USD" ? val * rate : val); }, 0);
-                                const displayValue = acctCurrency === "USD" ? avUSD : acctCurrency === "CAD" ? avCAD : avNative;
-                                const displayCur = acctCurrency === "native" ? (acctStocks[0]?.currency || "USD") : acctCurrency;
+                                // One currency for the value AND the gain/loss. An account that holds both CAD and USD
+                                // stocks can't be shown "natively", so it falls back to CAD.
+                                const mixedCur = new Set(acctStocks.map(st => st.currency || "USD")).size > 1;
+                                const displayCur = acctCurrency === "native" ? (mixedCur ? "CAD" : (acctStocks[0]?.currency || "USD")) : acctCurrency;
+                                const toDisp = (amt, cur) => {
+                                  const c = cur || "USD";
+                                  if (c === displayCur) return amt;
+                                  return displayCur === "CAD" ? amt * rate : amt / rate;   // USD→CAD or CAD→USD at the live rate
+                                };
+                                const displayValue = acctStocks.reduce((sum, st) => { const p = prices[st.symbol]?.price ?? st.avg_cost; return sum + toDisp(p * st.shares, st.currency); }, 0);
+                                const ac = acctStocks.reduce((sum, st) => sum + toDisp(st.avg_cost * st.shares, st.currency), 0);
+                                const ag = displayValue - ac;
+                                const agp = ac > 0 ? (ag / ac) * 100 : 0;
+                                // Holdings whose live price is very different from the last saved price — usually a bad quote
+                                const priceCheck = acctStocks.filter(st => {
+                                  const live = prices[st.symbol]?.price, ref = st.current_price || st.avg_cost;
+                                  return live > 0 && ref > 0 && Math.abs(live / ref - 1) > 0.4;
+                                });
                                 const hasCash = cashUSD > 0 || cashCAD > 0;
                                 return (
                                   <div key={account} className="border-b last:border-b-0">
@@ -1961,6 +1971,10 @@ function DashboardInner() {
                                         <span className="font-semibold text-sm text-gray-700">{account}</span>
                                         <span className="text-xs text-gray-400">{acctStocks.length} holding{acctStocks.length !== 1 ? "s" : ""}</span>
                                         {hasCash && <span className="text-xs text-green-600 bg-green-50 px-1.5 py-0.5 rounded">+ cash</span>}
+                                        {priceCheck.length > 0 && (
+                                          <span title={priceCheck.map(st => `${st.symbol}: live ${prices[st.symbol].price} vs saved ${st.current_price || st.avg_cost}`).join("\n")}
+                                            className="text-xs text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">⚠ check price: {priceCheck.slice(0, 2).map(st => st.symbol).join(", ")}{priceCheck.length > 2 ? "…" : ""}</span>
+                                        )}
                                       </button>
                                       <div className="flex items-center gap-2">
                                         <div className="flex rounded border overflow-hidden text-[10px]">
@@ -1973,7 +1987,7 @@ function DashboardInner() {
                                         </div>
                                         <div className="text-right min-w-[100px]">
                                           <div className="font-semibold text-sm text-gray-900">{new Intl.NumberFormat("en-CA",{style:"currency",currency:displayCur,maximumFractionDigits:0}).format(displayValue)}</div>
-                                          {acctStocks.length > 0 && (<div className={cn("text-xs font-medium", ag >= 0 ? "text-green-600" : "text-red-500")}>{ag >= 0 ? "+" : ""}{fmt(ag)} ({agp.toFixed(2)}%)</div>)}
+                                          {acctStocks.length > 0 && (<div className={cn("text-xs font-medium", ag >= 0 ? "text-green-600" : "text-red-500")}>{ag >= 0 ? "+" : ""}{fmt(ag, displayCur)} ({agp.toFixed(2)}%)</div>)}
                                         </div>
                                         <button onClick={() => toggleAccount(account)}>{isOpen ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}</button>
                                       </div>
