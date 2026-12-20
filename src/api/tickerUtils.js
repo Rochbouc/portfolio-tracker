@@ -100,6 +100,10 @@ export function toYahooTicker(symbol, stock = {}) {
     return sym  // pass through crypto tickers unchanged
   }
 
+  // 0b. A penny stock saved as plain "PWR" (a US-market record) is the CSE-listed PWR.CN,
+  //     not Quanta Services (NYSE: PWR, trades around $300+) — and "PWR.TO" doesn't exist.
+  if (sym === "PWR" && (parseFloat(stock.avg_cost) || parseFloat(stock.current_price) || 0) < 5) return "PWR.CN"
+
   // 1. Already has a Yahoo suffix — return as-is
   if (sym.endsWith(".TO") || sym.endsWith(".V") || sym.endsWith(".CN") ||
       sym.endsWith(".NE") || sym.endsWith(".L") || sym.endsWith(".F") ||

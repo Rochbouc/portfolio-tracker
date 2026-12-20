@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useCallback } from "react"
 import { getRate } from "@/api/rateContext"
 import { toYahooTicker } from "@/api/tickerUtils"
 import { loadYearHistory } from "@/api/priceHistory"
-import { computeYearPerformance, withSoldPositions } from "@/lib/ytdPerformance"
+import { computeYearPerformance, buildPositions } from "@/lib/ytdPerformance"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts"
 import { TrendingUp, RefreshCw } from "lucide-react"
@@ -64,8 +64,10 @@ export default function PortfolioPerformanceChart({
   const [off, setOff] = useState({})                        // lines the user switched off/on (accounts default off)
   const [state, setState] = useState({ status: "loading", series: null, failed: [], done: 0, total: 0 })
 
-  // current holdings + positions sold and removed from the list this year
-  const allStocks = useMemo(() => withSoldPositions(stocks, transactions, year), [stocks, transactions, year])
+  // Current holdings + positions sold and removed this year, each with a trustworthy
+  // share timeline (see buildPositions for how messy data is handled)
+  const built = useMemo(() => buildPositions(stocks, transactions, year), [stocks, transactions, year])
+  const allStocks = built.positions
   const tickerOf = useCallback(s => toYahooTicker(s.symbol, s), [])
   const tickerKey = useMemo(() => [...new Set(allStocks.map(tickerOf))].sort().join("|"), [allStocks, tickerOf])
 
@@ -93,10 +95,10 @@ export default function PortfolioPerformanceChart({
   const perf = useMemo(() => {
     if (!state.series) return null
     return computeYearPerformance({
-      stocks: allStocks, transactions, dividends, series: state.series, tickerOf,
+      positions: allStocks, aliasOf: built.aliasOf, dividends, series: state.series, tickerOf,
       livePrices, globalCurrency, fallbackFx: getRate(), today: new Date(), year,
     })
-  }, [state.series, allStocks, transactions, dividends, livePrices, globalCurrency, tickerOf, year])
+  }, [state.series, allStocks, built, dividends, livePrices, globalCurrency, tickerOf, year])
 
   // results of earlier years, saved by the Year-over-Year widget
   const earlier = useMemo(() => {
@@ -237,7 +239,7 @@ export default function PortfolioPerformanceChart({
               <div className="text-amber-600">No price history for {perf.missing.length} holding{perf.missing.length > 1 ? "s" : ""} ({perf.missing.slice(0, 6).join(", ")}{perf.missing.length > 6 ? "…" : ""}) — shown flat, so their price moves aren't included.</div>
             )}
             {state.failed.length > 0 && state.status === "ready" && (
-              <div className="text-amber-600">Couldn't load {state.failed.length} price series just now. Use the reload button to retry.</div>
+              <div className="text-amber-600">Couldn't load price history for {state.failed.slice(0, 6).join(", ")}{state.failed.length > 6 ? "…" : ""} just now. Use the reload button to retry.</div>
             )}
           </div>
         )}

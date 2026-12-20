@@ -74,8 +74,14 @@ export async function loadYearHistory({ tickers, year, onProgress, force = false
   const worker = async () => {
     while (queue.length) {
       const t = queue.shift()
-      const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(t)}?interval=1d&period1=${p1}&period2=${p2}`
-      const pts = parse(await raceProxies(url))
+      const enc = encodeURIComponent(t)
+      // 1st try: exact dates. 2nd try (illiquid / odd tickers sometimes fail the first form): a plain 2-year range.
+      let pts = parse(await raceProxies(`https://query2.finance.yahoo.com/v8/finance/chart/${enc}?interval=1d&period1=${p1}&period2=${p2}`))
+      if (!pts) {
+        const wide = parse(await raceProxies(`https://query1.finance.yahoo.com/v8/finance/chart/${enc}?interval=1d&range=2y`))
+        pts = wide ? wide.filter(([d]) => d >= `${year - 1}-12-15`) : null
+        if (pts && pts.length === 0) pts = null
+      }
       if (pts) cache.items[t] = { day: today, pts }
       else failed.push(t)
       done++; onProgress?.(done, wanted.length)

@@ -8,6 +8,7 @@ import { ensureAnalystEstimate } from "@/api/analystEstimate";
 import RangeBar from "@/components/portfolio/RangeBar";
 import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache, setDividendHistory, getHistoryProfile, getPayoutProfile, enrollDividendPayers, needsLiveSchedule, syncRatesFromHistory } from "@/api/dividendData";
 import { projectProfile, isRecordedNear, parseISO, toISO } from "@/api/dividendEngine";
+import { applyAutoDeposits } from "@/lib/autoDeposits";
 import { loadDeclaredDividends, declaredFor, declaredFreq, netFactor } from "@/api/declaredDividends";
 import { StockLogo as StockLogoShared } from "@/components/ui/StockPopup";
 import { logout } from "@/components/auth/Login";
@@ -1011,6 +1012,8 @@ function DashboardInner() {
   useEffect(() => { loadDeclaredDividends().then(() => setDeclaredVersion(v => v + 1)); }, []);
   const loadAll = useCallback(async () => {
     const myGeneration = ++loadAllGeneration.current;
+    // automatic deposits that came due (including any missed while the app was closed)
+    await applyAutoDeposits().catch(() => {});
     const [s, t, d, cp, cc] = await Promise.all([Stock.list(), Transaction.list(), Dividend.list(), CashPosition.list(), CashContribution.list()]);
     // Learn each holding's real pay schedule + per-payment amounts from the
     // dividends you have recorded (feeds the calendar and the auto suggestions).

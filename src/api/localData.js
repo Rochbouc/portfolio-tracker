@@ -160,7 +160,7 @@ const SIMPLE_SYNCED_KEYS = [
   "contribution_tracking", "dividend_archive", "dismissed_div_suggestions",
   "dividend_schedule_cache_v2", "dividend_data_last_refresh_v2",
   "dividend_schedule_cache_v3", "dividend_data_last_refresh_v3",
-  "loan_tracker_v1",
+  "loan_tracker_v1", "auto_deposits_v1",
 ]
 // Keys stored as a raw string in localStorage (not JSON) — everything else
 // in SIMPLE_SYNCED_KEYS is JSON (array/object).
@@ -316,6 +316,17 @@ export async function deleteCash(account_type, currency) {
 // { id, date (YYYY-MM-DD), account_type, currency, amount } — amount is
 // signed: positive = deposit, negative = withdrawal.
 export const CashContribution = makeEntity("cashContributions");
+
+// Same as recordCashContribution but with an explicit id and date (used by automatic
+// deposits). Returns null — and records nothing — if an entry with that id already exists.
+export async function recordCashContributionOn({ id, account_type, currency, amount, date, auto = false }) {
+  const all = getAll("cashContributions");
+  if (id && all.some(c => c.id === id)) return null;
+  const item = { id: id || genId(), account_type, currency, amount, date, auto, created_date: new Date().toISOString() };
+  saveAll("cashContributions", [...all, item]);
+  cloudSet("cashContributions", item.id, item);
+  return item;
+}
 
 export async function recordCashContribution(account_type, currency, amount) {
   const item = {

@@ -46,10 +46,11 @@ function ffillOnto(dates, points) {
  * @param {number} o.year
  */
 export function computeYearPerformance({
-  stocks = [], transactions = [], dividends = [], series = {}, tickerOf = s => s.symbol,
+  positions = [], aliasOf = {}, dividends = [], series = {}, tickerOf = s => s.symbol,
   livePrices = {}, globalCurrency = "CAD", fallbackFx = 1.37, today = new Date(), year = null,
 }) {
   const yr = year ?? today.getFullYear()
+  const stocks = positions
   const startISO = `${yr - 1}-12-31`            // baseline = last close of the previous year
   const todayISO = isoOf(today)
 
@@ -76,11 +77,6 @@ export function computeYearPerformance({
     return amt / fxAt(i)                                      // CAD → USD
   }
 
-  // ── transactions, per stock ──
-  const txByStock = {}
-  for (const t of transactions) (txByStock[t.stock_id] = txByStock[t.stock_id] || []).push(t)
-  const sign = t => (t.type === "buy" ? 1 : t.type === "sell" ? -1 : 0) * (parseFloat(t.shares) || 0)
-
   // index of the trading day a calendar date belongs to: first trading day on/after it
   const dayIndexOf = iso => {
     if (iso <= startISO) return 0
@@ -97,17 +93,15 @@ export function computeYearPerformance({
 
   for (const s of stocks) {
     const acct = s.account_type || "Other"
-    const txs = (txByStock[s.id] || []).slice().sort((a, b) => (a.date || "").localeCompare(b.date || ""))
-    const netAll = txs.reduce((n, t) => n + sign(t), 0)
-    const opening = (parseFloat(s.shares) || 0) - netAll        // shares not explained by transactions
+    const trades = (s.trades || []).slice().sort((a, b) => a.date.localeCompare(b.date))
     const px = ffillOnto(dates, series[tickerOf(s)])
     const noHistory = px[0] == null
     const live = livePrices[s.symbol]
 
     // shares held on each trading day
-    let sh = opening, k = 0
+    let sh = s.startShares || 0, k = 0
     for (let i = 0; i < dates.length; i++) {
-      while (k < txs.length && (txs[k].date || "").slice(0, 10) <= dates[i]) { sh += sign(txs[k]); k++ }
+      while (k < trades.length && trades[k].date <= dates[i]) { sh += trades[k].shares; k++ }
       let price = px[i]
       if (i === last && live > 0) price = live
       if (price == null) price = live > 0 ? live : (parseFloat(s.current_price) || parseFloat(s.avg_cost) || 0)
@@ -116,22 +110,22 @@ export function computeYearPerformance({
       total.V[i] += v; byAcct[acct].V[i] += v
     }
 
-    // flows inside the year
-    for (const t of txs) {
-      const d = (t.date || "").slice(0, 10)
-      if (!d || d <= startISO || d > todayISO) continue
-      const i = dayIndexOf(d)
-      const p = parseFloat(t.price) || px[i] || 0
-      const amt = toDisp(sign(t) * p, s.currency, i)
+    // flows inside the year (buys positive, sells negative), at the trade price
+    for (const t of trades) {
+      if (t.date <= startISO || t.date > todayISO) continue
+      const i = dayIndexOf(t.date)
+      const p = t.price || px[i] || 0
+      const amt = toDisp(t.shares * p, s.currency, i)
       total.F[i] += amt; byAcct[acct].F[i] += amt
     }
   }
 
   // dividends received this year (attributed to the holding's account)
   const stockById = Object.fromEntries(stocks.map(s => [s.id, s]))
+  const owner = id => stockById[id] || stockById[aliasOf[id]]
   let dividendsYtd = 0
   for (const d of dividends) {
-    const s = stockById[d.stock_id]
+    const s = owner(d.stock_id)
     const day = (d.date || "").slice(0, 10)
     if (!day || day <= startISO || day > todayISO) continue
     const i = dayIndexOf(day)
@@ -188,29 +182,76 @@ export function computeYearPerformance({
 }
 
 /**
- * Positions that were sold completely and then removed from the holdings list
- * still earned (or lost) money earlier in the year. Rebuild them from their
- * transactions so that part of the year is not lost: returns `stocks` plus a
- * zero-share entry for every removed holding that traded this year.
+ * Turn the holdings list + transaction log into a reliable timeline per position.
+ *
+ * Real-world data is messy, so the rules are deliberately conservative:
+ *  • A transaction belongs to the holding with the same symbol + account, even when
+ *    the holding was deleted and re-added later (new id).
+ *  • Shares that no transaction explains ("Add Stock" without a buy) were bought on
+ *    the holding's purchase date when that is this year — otherwise they were already
+ *    held on January 1. (They are NOT assumed to have been held all year: that would
+ *    inflate the starting value and count new money as a gain.)
+ *  • If a holding's transactions claim more shares than it holds, they can't all be
+ *    trusted, so they are ignored for that holding.
+ *  • A position that no longer exists is rebuilt only when its transactions show it
+ *    was sold (net ≤ 0). One that "should" still be held but isn't in the list is left
+ *    out, because we can't tell what happened to it.
+ * Returns { positions, aliasOf } — aliasOf maps old stock ids (for dividends) to a position id.
  */
-export function withSoldPositions(stocks, transactions, year) {
-  const known = new Set(stocks.map(s => s.id))
+export function buildPositions(stocks, transactions, year) {
   const first = `${year}-01-01`
-  const byId = {}
+  const baseSym = x => (x || "").toUpperCase().replace(/\.(TO|NE|V|CN)$/, "").replace(/-/g, ".")
+  const key = (sym, acct) => `${baseSym(sym)}|${acct || ""}`
+  const day = t => (t.date || "").slice(0, 10)
+  const signed = t => (t.type === "buy" ? 1 : t.type === "sell" ? -1 : 0) * (parseFloat(t.shares) || 0)
+  const net = txs => txs.reduce((n, t) => n + signed(t), 0)
+
+  const current = new Set(stocks.map(s => s.id))
+  const byStock = {}, orphans = {}
   for (const t of transactions || []) {
-    if (!t.stock_id || known.has(t.stock_id) || !t.symbol) continue
-    ;(byId[t.stock_id] = byId[t.stock_id] || []).push(t)
+    if (!t.stock_id) continue
+    ;(current.has(t.stock_id) ? byStock : orphans)[t.stock_id] ||= []
+    ;(current.has(t.stock_id) ? byStock : orphans)[t.stock_id].push(t)
   }
-  const extra = []
-  for (const [id, txs] of Object.entries(byId)) {
-    if (!txs.some(t => (t.date || "").slice(0, 10) >= first)) continue
-    const lastTx = txs.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "")).pop()
-    extra.push({
-      id, symbol: lastTx.symbol, name: lastTx.stock_name || lastTx.symbol,
-      account_type: lastTx.account_type || "Other",
-      currency: /\.(TO|NE|V|CN)$/i.test(lastTx.symbol) ? "CAD" : "USD",
-      shares: 0, current_price: parseFloat(lastTx.price) || 0, sold: true,
+  const holdingByKey = {}
+  for (const s of stocks) { const k = key(s.symbol, s.account_type); if (!holdingByKey[k]) holdingByKey[k] = s }
+
+  const aliasOf = {}
+  const leftover = []
+  for (const [id, txs] of Object.entries(orphans)) {
+    const h = holdingByKey[key(txs[0].symbol, txs[0].account_type)]
+    if (h) { (byStock[h.id] ||= []).push(...txs); aliasOf[id] = h.id } else leftover.push([id, txs])
+  }
+
+  const positions = []
+  const notes = { ignoredTx: [], leftOut: [] }
+  for (const s of stocks) {
+    const shares = parseFloat(s.shares) || 0
+    let txs = (byStock[s.id] || []).slice().sort((a, b) => day(a).localeCompare(day(b)))
+    let unexplained = shares - net(txs)
+    if (unexplained < -1e-6) { notes.ignoredTx.push(s.symbol); txs = []; unexplained = shares }
+    const trades = txs.filter(t => day(t) >= first).map(t => ({ date: day(t), shares: signed(t), price: parseFloat(t.price) || 0 }))
+    const purchase = (s.purchase_date || "").slice(0, 10)
+    if (unexplained > 1e-6 && purchase >= first) {
+      trades.push({ date: purchase, shares: unexplained, price: parseFloat(s.avg_cost) || 0, synthetic: true })
+    }
+    const startShares = Math.max(0, shares - trades.reduce((n, t) => n + t.shares, 0))
+    positions.push({ ...s, id: s.id, trades, startShares })
+  }
+  for (const [id, txs] of leftover) {
+    const n = net(txs)
+    const inYear = txs.filter(t => day(t) >= first)
+    if (inYear.length === 0) continue
+    if (n > 1e-6) { notes.leftOut.push(txs[0].symbol); continue }
+    const trades = inYear.map(t => ({ date: day(t), shares: signed(t), price: parseFloat(t.price) || 0 }))
+    const last = txs.slice().sort((a, b) => day(a).localeCompare(day(b))).pop()
+    positions.push({
+      id, symbol: last.symbol, name: last.stock_name || last.symbol, account_type: last.account_type || "Other",
+      currency: /\.(TO|NE|V|CN)$/i.test(last.symbol) ? "CAD" : "USD",
+      shares: 0, current_price: parseFloat(last.price) || 0, sold: true,
+      trades, startShares: Math.max(0, -trades.reduce((x, t) => x + t.shares, 0)),
     })
+    aliasOf[id] = id
   }
-  return extra.length ? [...stocks, ...extra] : stocks
+  return { positions, aliasOf, notes }
 }

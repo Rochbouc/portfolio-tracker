@@ -1,45 +1,19 @@
 import { useState } from "react"
-import { setCash, adjustCash, recordCashContribution, cloudSetValue } from "@/api/localData"
+import { setCash, adjustCash, recordCashContribution } from "@/api/localData"
+import { bumpContributionRoom } from "@/lib/contributionRoom"
+import AutoDepositsModal from "./AutoDepositsModal"
 import { getRate } from "@/api/rateContext"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { DollarSign } from "lucide-react"
+import { DollarSign, Repeat } from "lucide-react"
 
 const BUILTIN_ACCOUNTS = ["RRSP","TFSA","FHSA","Cash","Margin","USD Cash"]
 const ACCOUNTS_KEY = "custom_account_types"
 function loadCustomAccounts() {
   try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || "[]") } catch { return [] }
-}
-
-// Auto-updates the RRSP/TFSA contribution-room widget (Settings tab) whenever
-// cash is manually deposited or withdrawn from those accounts.
-// - TFSA room is tracked CUMULATIVELY (lifetime unused room carries forward,
-//   matching how TFSA room actually works) — stored flat as contribs.TFSA.
-// - RRSP room is tracked PER YEAR (this year's contribution vs. this year's
-//   limit) — stored under contribs[year].RRSP, same as before.
-function bumpContributionRoom(account, deltaCAD) {
-  if (account !== "RRSP" && account !== "TFSA") return
-  try {
-    const contribs = JSON.parse(localStorage.getItem("contribution_tracking") || "{}")
-    if (account === "TFSA") {
-      const cur = contribs.TFSA || {}
-      const contributed = (cur.contributed ?? 55756.68) + deltaCAD
-      const next = { ...contribs, TFSA: { room: cur.room ?? 109000, contributed } }
-      localStorage.setItem("contribution_tracking", JSON.stringify(next))
-      cloudSetValue("contribution_tracking", next)
-    } else {
-      const year = new Date().getFullYear()
-      const yearData = contribs[year] || {}
-      const acctData = yearData.RRSP || {}
-      const contributed = (acctData.contributed || 0) + deltaCAD
-      const next = { ...contribs, [year]: { ...yearData, RRSP: { ...acctData, contributed } } }
-      localStorage.setItem("contribution_tracking", JSON.stringify(next))
-      cloudSetValue("contribution_tracking", next)
-    }
-  } catch {}
 }
 
 export default function CashModal({ open, onOpenChange, onSaved, initialAccount, initialCurrency }) {
@@ -52,6 +26,7 @@ export default function CashModal({ open, onOpenChange, onSaved, initialAccount,
   const [mode, setMode] = useState("set") // "set" | "add" | "subtract"
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
+  const [showAuto, setShowAuto] = useState(false)
 
   const handleSave = async () => {
     if (!account) { setError("Select an account"); return }
@@ -145,8 +120,14 @@ export default function CashModal({ open, onOpenChange, onSaved, initialAccount,
               {saving ? "Saving..." : "Save"}
             </Button>
           </div>
+
+          <button type="button" onClick={() => setShowAuto(true)}
+            className="w-full flex items-center justify-center gap-1.5 text-xs text-blue-600 hover:text-blue-800 pt-1">
+            <Repeat className="h-3 w-3" /> Set up automatic deposits
+          </button>
         </div>
       </DialogContent>
+      <AutoDepositsModal open={showAuto} onOpenChange={setShowAuto} onChanged={onSaved} accounts={allAccounts} />
     </Dialog>
   )
 }
