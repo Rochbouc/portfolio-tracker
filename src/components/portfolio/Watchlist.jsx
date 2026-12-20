@@ -1,3 +1,4 @@
+import { loadMarketMovers } from "@/api/marketMovers"
 import { useState, useEffect, useRef, useMemo } from "react"
 import { getRate } from "@/api/rateContext"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -172,6 +173,7 @@ export default function Watchlist({ stocks = [], prices = {}, dividends = [], gl
   const [topUS,        setTopUS]        = useState([])
   const [topCA,        setTopCA]        = useState([])
   const [loadingMkt,   setLoadingMkt]   = useState(false)
+  const [mktProgress, setMktProgress] = useState("")
   const [mktError,     setMktError]     = useState("")
   const [lastFetched,  setLastFetched]  = useState(null)
 
@@ -200,48 +202,18 @@ export default function Watchlist({ stocks = [], prices = {}, dividends = [], gl
     .slice(0, 10)
   , [stocks, prices])
 
-  // ── Fetch top market performers — US (Yahoo Finance movers) + CA ─
+  // ── Top market performers (past month) — real prices, no AI key needed ─────
   async function fetchMarketMovers() {
-    setLoadingMkt(true); setMktError("")
+    setLoadingMkt(true); setMktError(""); setMktProgress("")
     try {
-      const groqKey = localStorage.getItem("groq_api_key")
-      if (!groqKey) { setMktError("Add your Groq API key in Settings to use this feature"); setLoadingMkt(false); return }
-
-      const today = new Date().toLocaleDateString("en-CA")
-
-      // Ask Groq for US top 10 and CA top 10 separately
-      const prompt = `Today is ${today}. List the top 10 best performing stocks on US markets (NYSE/NASDAQ) AND top 10 best performing stocks on Canadian markets (TSX) over the past month. Base this on your training data for recent market performance. For each stock provide: symbol (use .TO suffix for Canadian), company name, approximate 1-month return %, market (US or CA), and one sentence reason. Respond ONLY with valid JSON: {"us":[{"symbol":"NVDA","name":"NVIDIA Corp","return_pct":18.5,"reason":"Strong AI chip sales"}],"ca":[{"symbol":"CNQ.TO","name":"Canadian Natural Resources","return_pct":8.2,"reason":"Rising oil prices"}]}`
-
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${groqKey}` },
-        body: JSON.stringify({
-          model: "openai/gpt-oss-20b",
-          max_tokens: 2000,
-          // gpt-oss-20b is a reasoning model — without this it can spend its
-          // whole token budget on internal "thinking" and never actually
-          // emit the requested JSON. Low effort keeps it fast and leaves
-          // the budget for the actual answer. (Must be low/medium/high —
-          // omitting it or passing "default" errors on this model.)
-          reasoning_effort: "low",
-          messages: [{ role: "user", content: prompt }]
-        })
-      })
-      const data = await res.json()
-      if (data.error) throw new Error(data.error.message)
-      const text  = data.choices?.[0]?.message?.content || ""
-      // Extract just the {...} portion rather than assuming the whole
-      // response is pure JSON — Groq sometimes prepends an apology/
-      // disclaimer sentence before the actual JSON, which breaks a direct
-      // JSON.parse on the full text.
-      const jsonMatch = text.match(/\{[\s\S]*\}/)
-      if (!jsonMatch) throw new Error("The AI didn't return usable data this time — try again")
-      const parsed = JSON.parse(jsonMatch[0])
-      setTopUS(parsed.us || [])
-      setTopCA(parsed.ca || [])
-      setLastFetched(new Date().toLocaleTimeString())
-    } catch(e) {
-      setMktError(`Error: ${e.message || "Could not fetch market data. Try again."}`)
+      const r = await loadMarketMovers({ force: true, onProgress: (d, t) => setMktProgress(`${d}/${t}`) })
+      if (r.us.length === 0 && r.ca.length === 0) throw new Error("Couldn't load price data right now. Try again in a minute.")
+      setTopUS(r.us.slice(0, 10))
+      setTopCA(r.ca.slice(0, 10))
+      setLastFetched(new Date(r.at).toLocaleTimeString())
+      if (r.failed > r.total * 0.4) setMktError(`Only ${r.total - r.failed} of ${r.total} companies loaded — the lists may be incomplete. Try again.`)
+    } catch (e) {
+      setMktError(e.message || "Could not fetch market data. Try again.")
     }
     setLoadingMkt(false)
   }
@@ -632,12 +604,13 @@ export default function Watchlist({ stocks = [], prices = {}, dividends = [], gl
             <CardTitle className="text-sm flex items-center gap-2">
               <span className="text-purple-500">🌍</span>
               Top Market Performers — Past Month
+              <span className="text-[10px] font-normal text-gray-400">(real prices · large US & TSX companies)</span>
               {lastFetched && <span className="text-[10px] font-normal text-gray-400">Updated {lastFetched}</span>}
             </CardTitle>
             <button onClick={fetchMarketMovers} disabled={loadingMkt}
               className="flex items-center gap-1.5 text-xs text-purple-600 border border-purple-200 rounded px-2.5 py-1.5 hover:bg-purple-50 disabled:opacity-50">
               {loadingMkt
-                ? <><div className="w-3 h-3 border-2 border-purple-300 border-t-purple-600 rounded-full animate-spin mr-1"/>Fetching…</>
+                ? <><div className="w-3 h-3 border-2 border-purple-300 border-t-purple-600 rounded-full animate-spin mr-1"/>Fetching… {mktProgress}</>
                 : <>🔍 Fetch Latest</>}
             </button>
           </div>
@@ -646,7 +619,7 @@ export default function Watchlist({ stocks = [], prices = {}, dividends = [], gl
           {mktError && <div className="px-4 py-3 text-xs text-red-600 bg-red-50 rounded">{mktError}</div>}
           {topUS.length === 0 && topCA.length === 0 && !mktError && (
             <div className="text-center py-6 text-gray-400 text-xs">
-              Click <strong>Fetch Latest</strong> to load top performers from US & Canadian markets
+              Click <strong>Fetch Latest</strong> to load real one-month results for ~110 large US and ~60 large Canadian companies
             </div>
           )}
           {(topUS.length > 0 || topCA.length > 0) && (
@@ -659,7 +632,7 @@ export default function Watchlist({ stocks = [], prices = {}, dividends = [], gl
                       <tr>
                         <th className="px-3 py-1.5 text-left text-gray-400 font-normal">Stock</th>
                         <th className="px-3 py-1.5 text-right text-gray-400 font-normal">1M</th>
-                        <th className="px-3 py-1.5 text-left text-gray-400 font-normal hidden lg:table-cell">Why</th>
+                        <th className="px-3 py-1.5 text-left text-gray-400 font-normal hidden lg:table-cell">Price</th>
                       </tr>
                     </thead>
                     <tbody>

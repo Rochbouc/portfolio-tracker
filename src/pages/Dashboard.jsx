@@ -9,6 +9,7 @@ import RangeBar from "@/components/portfolio/RangeBar";
 import { getPaySchedule, getKnownRatePerShare, isDividendRefreshDue, refreshDividendScheduleCache, setDividendHistory, getHistoryProfile, getPayoutProfile, enrollDividendPayers, needsLiveSchedule, syncRatesFromHistory } from "@/api/dividendData";
 import { projectProfile, isRecordedNear, parseISO, toISO } from "@/api/dividendEngine";
 import { applyAutoDeposits } from "@/lib/autoDeposits";
+import UndervaluedHoldings from "@/components/portfolio/UndervaluedHoldings";
 import { loadDeclaredDividends, declaredFor, declaredFreq, netFactor } from "@/api/declaredDividends";
 import { StockLogo as StockLogoShared } from "@/components/ui/StockPopup";
 import { logout } from "@/components/auth/Login";
@@ -1903,8 +1904,10 @@ function DashboardInner() {
                 {activeTab === "holdings" && (
                   <WidgetGrid tabId="holdings" defaultWidgets={[
                     { id:"stocks", title:"Your Stocks", defaultSize:"full" },
+                    { id:"undervalued", title:"Undervalued Holdings", defaultSize:"full" },
                   ]} renderWidget={w => (
                     <Widget key={w.id} id={w.id} title={w.title} tabId="holdings" defaultSize={w.defaultSize}>
+                      {w.id === "undervalued" && <UndervaluedHoldings stocks={stocks} prices={prices} />}
                       {w.id === "stocks" && (
                         <Card className="bg-white border-0 shadow-none">
                           <CardHeader className="pb-2 flex flex-row items-center justify-between">
